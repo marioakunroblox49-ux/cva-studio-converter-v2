@@ -1,0 +1,1537 @@
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type {
+  ActiveTab,
+  AudioTrackItem,
+  ConnectionTestResult,
+  ConversionConfig,
+  CvaDiscordProfile,
+  Locale,
+  MultiLinkItem,
+  OwnerType,
+  RobloxApiProfile,
+  RobloxSettings,
+  UploadHistoryItem,
+} from "@/types/audio";
+import { getDictionary } from "@/lib/i18n";
+import {
+  buildDescriptionTemplate,
+  formatPlaybackSpeed,
+  getDefaultConfig,
+  readAudioDuration,
+  stripExtension,
+} from "@/lib/audio-utils";
+import { detectPlatform } from "@/lib/platform-utils";
+import { buildZipArchive, convertAudioTrack } from "@/lib/ffmpeg-engine";
+import { uploadTrackToRoblox } from "@/lib/roblox-uploader";
+import { checkRobloxModeration } from "@/lib/moderation-client";
+import { TopNav } from "./TopNav";
+import { AudioDropzone } from "./AudioDropzone";
+import { GlobalControls } from "./GlobalControls";
+import { QueueTable } from "./QueueTable";
+import { MultiLinkAutoPanel } from "./MultiLinkAutoPanel";
+import { AutoUploadPanel } from "./AutoUploadPanel";
+import { UploadHistoryPanel } from "./UploadHistoryPanel";
+import { DiscordGate } from "./DiscordGate";
+import { ExportLuauPanel } from "./ExportLuauPanel";
+import { ApiSettingsPanel } from "./ApiSettingsPanel";
+import { GuidePanel } from "./GuidePanel";
+
+const SETTINGS_STORAGE_KEY = "cva_studio_roblox_settings_v2";
+const API_PROFILES_KEY = "cva_roblox_api_profiles";
+const ACTIVE_API_PROFILE_ID_KEY = "cva_active_api_profile_id";
+const HISTORY_STORAGE_KEY = "cva_studio_upload_history_v2";
+const DISCORD_JOINED_KEY = "cva_discord_joined";
+const DISCORD_USER_KEY = "cva_discord_user";
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw new Error(
+        `Request timeout setelah ${Math.round(timeoutMs / 1000)} detik (${url}).`
+      );
+    }
+    throw new Error(
+      `Koneksi ke server lokal gagal (${url}). Pastikan server Next.js berjalan.`
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function parseJsonResponseSafe<T>(res: Response): Promise<T> {
+  const text = await res.text();
+  if (!text) {
+    return {} as T;
+  }
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new Error(
+      `Respon server tidak valid (HTTP ${res.status}): ${text.slice(0, 140)}`
+    );
+  }
+}
+
+const DEFAULT_SETTINGS: RobloxSettings = {
+  apiKey: "",
+  ownerType: "user",
+  userId: "",
+  groupId: "",
+  concurrency: 3,
+  delayMs: 0,
+};
+
+interface StudioWorkspaceProps {
+  locale: Locale;
+}
+
+export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
+  const dict = getDictionary(locale);
+
+  const [activeTab, setActiveTab] = useState<ActiveTab>("processor");
+  const [config, setConfig] = useState<ConversionConfig>(getDefaultConfig);
+  const [tracks, setTracks] = useState<AudioTrackItem[]>([]);
+  const [apiProfiles, setApiProfiles] = useState<RobloxApiProfile[]>([]);
+  const [activeProfileId, setActiveProfileId] = useState<string | null>(null);
+  const [concurrencyConfig, setConcurrencyConfig] = useState<{
+    concurrency: 1 | 2 | 3 | 4 | 5;
+    delayMs: number;
+  }>({ concurrency: 3, delayMs: 0 });
+  const [testResult, setTestResult] = useState<ConnectionTestResult | null>(
+    null
+  );
+  const [isProcessingAll, setIsProcessingAll] = useState(false);
+  const [isZipping, setIsZipping] = useState(false);
+  const [isUploading, setIsUploading] = useState(false);
+
+  const [multiLinkItems, setMultiLinkItems] = useState<MultiLinkItem[]>([]);
+  const [isMultiLinkRunning, setIsMultiLinkRunning] = useState(false);
+  const [multiLinkElapsed, setMultiLinkElapsed] = useState<number | null>(null);
+  const [autoUploadMultiLink, setAutoUploadMultiLink] = useState(true);
+
+  const [uploadHistory, setUploadHistory] = useState<UploadHistoryItem[]>([]);
+  const [isCheckingModeration, setIsCheckingModeration] = useState(false);
+  const [hasJoinedDiscord, setHasJoinedDiscord] = useState<boolean>(true);
+  const [discordUser, setDiscordUser] = useState<CvaDiscordProfile | null>(null);
+  const [oauthConfigured, setOauthConfigured] = useState(false);
+  const [isEditingProfile, setIsEditingProfile] = useState(false);
+  const [historyExportOverride, setHistoryExportOverride] = useState<
+    AudioTrackItem[] | null
+  >(null);
+
+  const tracksRef = useRef<AudioTrackItem[]>(tracks);
+  tracksRef.current = tracks;
+  const multiLinkRef = useRef<MultiLinkItem[]>(multiLinkItems);
+  multiLinkRef.current = multiLinkItems;
+
+  // Load saved Roblox settings, Upload History, and Discord profile
+  useEffect(() => {
+    try {
+      const joined = localStorage.getItem(DISCORD_JOINED_KEY) === "true";
+      const rawUser = localStorage.getItem(DISCORD_USER_KEY);
+      if (rawUser) {
+        const parsedUser = JSON.parse(rawUser) as CvaDiscordProfile;
+        setDiscordUser(parsedUser);
+        setHasJoinedDiscord(joined);
+      } else {
+        setHasJoinedDiscord(false);
+      }
+
+      const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+      let legacySettings: Partial<RobloxSettings> | null = null;
+      if (raw) {
+        legacySettings = JSON.parse(raw) as Partial<RobloxSettings>;
+        setConcurrencyConfig({
+          concurrency:
+            legacySettings.concurrency === 1 ||
+            legacySettings.concurrency === 2 ||
+            legacySettings.concurrency === 3 ||
+            legacySettings.concurrency === 4 ||
+            legacySettings.concurrency === 5
+              ? legacySettings.concurrency
+              : 3,
+          delayMs:
+            typeof legacySettings.delayMs === "number"
+              ? legacySettings.delayMs
+              : 0,
+        });
+      }
+
+      const rawProfiles = localStorage.getItem(API_PROFILES_KEY);
+      const rawActiveId = localStorage.getItem(ACTIVE_API_PROFILE_ID_KEY);
+
+      if (rawProfiles) {
+        const parsedProfiles = JSON.parse(rawProfiles) as RobloxApiProfile[];
+        if (Array.isArray(parsedProfiles) && parsedProfiles.length > 0) {
+          setApiProfiles(parsedProfiles);
+          const validActive =
+            parsedProfiles.find((p) => p.id === rawActiveId)?.id ??
+            parsedProfiles[0].id;
+          setActiveProfileId(validActive);
+        }
+      } else if (legacySettings?.apiKey?.trim()) {
+        // Automatic migration from legacy single-key storage
+        const migratedId =
+          typeof crypto !== "undefined" && crypto.randomUUID
+            ? crypto.randomUUID()
+            : `prof_${Date.now()}`;
+        const ownerType: OwnerType =
+          legacySettings.ownerType === "group" ? "group" : "user";
+        const ownerId =
+          ownerType === "group"
+            ? legacySettings.groupId ?? ""
+            : legacySettings.userId ?? "";
+        const migrated: RobloxApiProfile = {
+          id: migratedId,
+          label: legacySettings.targetName?.trim() || "Default Profile",
+          apiKey: legacySettings.apiKey.trim(),
+          ownerType,
+          ownerId,
+          isConnected: false,
+          lastUsedAt: new Date().toISOString(),
+        };
+        setApiProfiles([migrated]);
+        setActiveProfileId(migratedId);
+        localStorage.setItem(API_PROFILES_KEY, JSON.stringify([migrated]));
+        localStorage.setItem(ACTIVE_API_PROFILE_ID_KEY, migratedId);
+      }
+      const rawHist = localStorage.getItem(HISTORY_STORAGE_KEY);
+      if (rawHist) {
+        const parsedHist = JSON.parse(rawHist) as UploadHistoryItem[];
+        if (Array.isArray(parsedHist)) {
+          setUploadHistory(parsedHist);
+        }
+      }
+    } catch {
+      setHasJoinedDiscord(false);
+    }
+
+    // Optional OAuth2 profile sync if configured in .env.local
+    fetch("/api/auth/session")
+      .then((res) => res.json())
+      .then(
+        (data: { configured?: boolean; profile?: CvaDiscordProfile | null }) => {
+          setOauthConfigured(Boolean(data.configured));
+          if (data.profile) {
+            setDiscordUser(data.profile);
+            setHasJoinedDiscord(true);
+            try {
+              localStorage.setItem(DISCORD_JOINED_KEY, "true");
+              localStorage.setItem(
+                DISCORD_USER_KEY,
+                JSON.stringify(data.profile)
+              );
+            } catch {
+              // ignore
+            }
+          }
+        }
+      )
+      .catch(() => {
+        // ignore
+      });
+  }, []);
+
+  const appendHistoryItem = useCallback(
+    (entry: Omit<UploadHistoryItem, "id" | "uploadedAt" | "moderationStatus">) => {
+      const newEntry: UploadHistoryItem = {
+        ...entry,
+        id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        uploadedAt: new Date().toISOString(),
+        moderationStatus: "Unknown",
+        moderationReason: null,
+      };
+      setUploadHistory((prev) => {
+        const next = [newEntry, ...prev];
+        try {
+          localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // ignore storage quota errors
+        }
+        return next;
+      });
+    },
+    []
+  );
+
+  const resolveOwnerNameRemote = useCallback(
+    async (ownerType: OwnerType, ownerId: string): Promise<string | null> => {
+      if (!ownerId.trim()) return null;
+      try {
+        const res = await fetch("/api/roblox/resolve-owner", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ownerType, ownerId: ownerId.trim() }),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          ownerName?: string | null;
+        };
+        return data.ok && data.ownerName ? data.ownerName : null;
+      } catch {
+        return null;
+      }
+    },
+    []
+  );
+
+  const legacyLookupRef = useRef<Set<string>>(new Set());
+
+  // Auto-resolve targetName for legacy upload history items when viewing Riwayat Upload
+  useEffect(() => {
+    if (activeTab !== "history" || uploadHistory.length === 0) return;
+
+    const pendingTargets = new Map<
+      string,
+      { ownerType: OwnerType; ownerId: string }
+    >();
+
+    for (const item of uploadHistory) {
+      if (item.targetName && item.targetId) continue;
+      const tType: OwnerType =
+        item.targetType ??
+        (item.targetOwner.toLowerCase().includes("group") ? "group" : "user");
+      const idMatch = item.targetOwner.match(/(\d+)/);
+      const tId = item.targetId || idMatch?.[1] || "";
+      if (!tId) continue;
+      const cacheKey = `${tType}:${tId}`;
+      if (!legacyLookupRef.current.has(cacheKey)) {
+        legacyLookupRef.current.add(cacheKey);
+        pendingTargets.set(cacheKey, { ownerType: tType, ownerId: tId });
+      }
+    }
+
+    if (pendingTargets.size === 0) return;
+
+    void Promise.all(
+      Array.from(pendingTargets.entries()).map(
+        async ([key, { ownerType, ownerId }]) => {
+          const resolved = await resolveOwnerNameRemote(ownerType, ownerId);
+          return { key, ownerType, ownerId, resolved };
+        }
+      )
+    ).then((results) => {
+      const map = new Map<string, string>();
+      for (const r of results) {
+        if (r.resolved) {
+          map.set(`${r.ownerType}:${r.ownerId}`, r.resolved);
+        }
+      }
+      if (map.size === 0) return;
+
+      setUploadHistory((prev) => {
+        const next = prev.map((item) => {
+          const tType: OwnerType =
+            item.targetType ??
+            (item.targetOwner.toLowerCase().includes("group")
+              ? "group"
+              : "user");
+          const idMatch = item.targetOwner.match(/(\d+)/);
+          const tId = item.targetId || idMatch?.[1] || "";
+          const resolvedName = map.get(`${tType}:${tId}`);
+          if (!resolvedName || (item.targetName && item.targetId)) {
+            return item;
+          }
+          return {
+            ...item,
+            targetType: tType,
+            targetId: tId,
+            targetName: resolvedName,
+          };
+        });
+        try {
+          localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+    });
+  }, [activeTab, resolveOwnerNameRemote, uploadHistory]);
+
+  const handleDeleteHistoryItem = useCallback((id: string) => {
+    setUploadHistory((prev) => {
+      const next = prev.filter((item) => item.id !== id);
+      try {
+        localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const activeProfile = useMemo(
+    () => apiProfiles.find((p) => p.id === activeProfileId) ?? null,
+    [apiProfiles, activeProfileId]
+  );
+
+  const settings = useMemo<RobloxSettings>(() => {
+    if (!activeProfile) {
+      return {
+        ...DEFAULT_SETTINGS,
+        concurrency: concurrencyConfig.concurrency,
+        delayMs: concurrencyConfig.delayMs,
+      };
+    }
+    return {
+      apiKey: activeProfile.apiKey,
+      ownerType: activeProfile.ownerType,
+      userId: activeProfile.ownerType === "user" ? activeProfile.ownerId : "",
+      groupId: activeProfile.ownerType === "group" ? activeProfile.ownerId : "",
+      targetName: activeProfile.ownerName || activeProfile.label,
+      concurrency: concurrencyConfig.concurrency,
+      delayMs: concurrencyConfig.delayMs,
+    };
+  }, [activeProfile, concurrencyConfig]);
+
+  const handleCheckModeration = useCallback(
+    async (assetIds: string[]) => {
+      if (!settings.apiKey.trim() || assetIds.length === 0) return;
+      setIsCheckingModeration(true);
+      try {
+        const resultMap = await checkRobloxModeration(
+          assetIds,
+          settings.apiKey
+        );
+
+        setTracks((prev) =>
+          prev.map((t) =>
+            t.assetId && resultMap[t.assetId]
+              ? {
+                  ...t,
+                  moderationStatus: resultMap[t.assetId].status,
+                  moderationReason: resultMap[t.assetId].reason,
+                }
+              : t
+          )
+        );
+
+        setMultiLinkItems((prev) =>
+          prev.map((m) =>
+            m.assetId && resultMap[m.assetId]
+              ? {
+                  ...m,
+                  moderationStatus: resultMap[m.assetId].status,
+                  moderationReason: resultMap[m.assetId].reason,
+                }
+              : m
+          )
+        );
+
+        setUploadHistory((prev) => {
+          const next = prev.map((h) =>
+            resultMap[h.assetId]
+              ? {
+                  ...h,
+                  moderationStatus: resultMap[h.assetId].status,
+                  moderationReason: resultMap[h.assetId].reason,
+                }
+              : h
+          );
+          try {
+            localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(next));
+          } catch {
+            // ignore
+          }
+          return next;
+        });
+      } finally {
+        setIsCheckingModeration(false);
+      }
+    },
+    [settings.apiKey]
+  );
+
+  const handleSaveDiscordProfile = useCallback((profile: CvaDiscordProfile) => {
+    try {
+      localStorage.setItem(DISCORD_JOINED_KEY, "true");
+      localStorage.setItem(DISCORD_USER_KEY, JSON.stringify(profile));
+    } catch {
+      // ignore storage errors
+    }
+    setDiscordUser(profile);
+    setHasJoinedDiscord(true);
+    setIsEditingProfile(false);
+  }, []);
+
+  const handleLogoutDiscordProfile = useCallback(() => {
+    try {
+      localStorage.removeItem(DISCORD_JOINED_KEY);
+      localStorage.removeItem(DISCORD_USER_KEY);
+    } catch {
+      // ignore
+    }
+    fetch("/api/auth/session", { method: "DELETE" }).catch(() => {});
+    setDiscordUser(null);
+    setHasJoinedDiscord(false);
+    setIsEditingProfile(false);
+  }, []);
+
+  const persistProfiles = useCallback(
+    (nextProfiles: RobloxApiProfile[], nextActiveId: string | null) => {
+      setApiProfiles(nextProfiles);
+      setActiveProfileId(nextActiveId);
+      try {
+        localStorage.setItem(API_PROFILES_KEY, JSON.stringify(nextProfiles));
+        if (nextActiveId) {
+          localStorage.setItem(ACTIVE_API_PROFILE_ID_KEY, nextActiveId);
+        } else {
+          localStorage.removeItem(ACTIVE_API_PROFILE_ID_KEY);
+        }
+      } catch {
+        // ignore storage errors
+      }
+    },
+    []
+  );
+
+  const handleSaveApiProfile = useCallback(
+    (data: {
+      id?: string;
+      label: string;
+      apiKey: string;
+      ownerType: OwnerType;
+      ownerId: string;
+    }) => {
+      setTestResult(null);
+      const now = new Date().toISOString();
+      const targetId =
+        data.id ??
+        (typeof crypto !== "undefined" && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `prof_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+
+      if (data.id) {
+        const next = apiProfiles.map((p) =>
+          p.id === data.id
+            ? {
+                ...p,
+                label: data.label,
+                apiKey: data.apiKey,
+                ownerType: data.ownerType,
+                ownerId: data.ownerId,
+                ownerName:
+                  p.ownerId === data.ownerId && p.ownerType === data.ownerType
+                    ? p.ownerName
+                    : undefined,
+                isConnected: p.apiKey === data.apiKey ? p.isConnected : false,
+                lastUsedAt: now,
+              }
+            : p
+        );
+        persistProfiles(next, data.id);
+      } else {
+        const created: RobloxApiProfile = {
+          id: targetId,
+          label: data.label,
+          apiKey: data.apiKey,
+          ownerType: data.ownerType,
+          ownerId: data.ownerId,
+          isConnected: false,
+          lastUsedAt: now,
+        };
+        persistProfiles([...apiProfiles, created], targetId);
+      }
+
+      void resolveOwnerNameRemote(data.ownerType, data.ownerId).then(
+        (resolved) => {
+          if (!resolved) return;
+          setApiProfiles((prev) => {
+            const updated = prev.map((p) =>
+              p.id === targetId ? { ...p, ownerName: resolved } : p
+            );
+            try {
+              localStorage.setItem(API_PROFILES_KEY, JSON.stringify(updated));
+            } catch {
+              // ignore
+            }
+            return updated;
+          });
+        }
+      );
+    },
+    [apiProfiles, persistProfiles, resolveOwnerNameRemote]
+  );
+
+  const handleSwitchApiProfile = useCallback(
+    (id: string) => {
+      setTestResult(null);
+      const now = new Date().toISOString();
+      const next = apiProfiles.map((p) =>
+        p.id === id ? { ...p, lastUsedAt: now } : p
+      );
+      persistProfiles(next, id);
+    },
+    [apiProfiles, persistProfiles]
+  );
+
+  const handleDeleteApiProfile = useCallback(
+    (id: string) => {
+      setTestResult(null);
+      const next = apiProfiles.filter((p) => p.id !== id);
+      const nextActive =
+        activeProfileId === id ? (next[0]?.id ?? null) : activeProfileId;
+      persistProfiles(next, nextActive);
+    },
+    [activeProfileId, apiProfiles, persistProfiles]
+  );
+
+  const handleProfileTestResult = useCallback(
+    (profileId: string, result: ConnectionTestResult) => {
+      setTestResult(result);
+      const next = apiProfiles.map((p) =>
+        p.id === profileId ? { ...p, isConnected: result.ok } : p
+      );
+      persistProfiles(next, activeProfileId);
+
+      const targetProf = apiProfiles.find((p) => p.id === profileId);
+      if (targetProf && !targetProf.ownerName) {
+        void resolveOwnerNameRemote(
+          targetProf.ownerType,
+          targetProf.ownerId
+        ).then((resolved) => {
+          if (!resolved) return;
+          setApiProfiles((prev) => {
+            const updated = prev.map((p) =>
+              p.id === profileId ? { ...p, ownerName: resolved } : p
+            );
+            try {
+              localStorage.setItem(API_PROFILES_KEY, JSON.stringify(updated));
+            } catch {
+              // ignore
+            }
+            return updated;
+          });
+        });
+      }
+    },
+    [activeProfileId, apiProfiles, persistProfiles, resolveOwnerNameRemote]
+  );
+
+  const handleChangeConcurrency = useCallback(
+    (concurrency: 1 | 2 | 3 | 4 | 5, delayMs: number) => {
+      setConcurrencyConfig({ concurrency, delayMs });
+      try {
+        localStorage.setItem(
+          SETTINGS_STORAGE_KEY,
+          JSON.stringify({ concurrency, delayMs })
+        );
+      } catch {
+        // ignore
+      }
+    },
+    []
+  );
+
+  const updateConfig = useCallback((next: ConversionConfig) => {
+    setConfig(next);
+    const playback = formatPlaybackSpeed(next.speed);
+    setTracks((prev) =>
+      prev.map((track) => {
+        if (track.processingStatus === "pending") {
+          return {
+            ...track,
+            appliedSpeed: next.speed,
+            appliedPlaybackSpeed: playback,
+            appliedFormat: next.format,
+            appliedBitrate: next.bitrate,
+            appliedPitchMode: next.pitchMode,
+            newDuration:
+              track.originalDuration !== null
+                ? track.originalDuration / next.speed
+                : null,
+          };
+        }
+        return track;
+      })
+    );
+  }, []);
+
+  const handleFilesAdded = useCallback(
+    async (files: File[]) => {
+      const playback = formatPlaybackSpeed(config.speed);
+
+      const newItems: AudioTrackItem[] = await Promise.all(
+        files.map(async (file) => {
+          const duration = await readAudioDuration(file);
+          return {
+            id: `${Date.now()}_${Math.random().toString(36).slice(2, 9)}`,
+            file,
+            originalName: file.name,
+            title: stripExtension(file.name),
+            originalDuration: duration,
+            newDuration: duration !== null ? duration / config.speed : null,
+            originalSize: file.size,
+            outputBlob: null,
+            outputUrl: null,
+            outputSize: null,
+            outputFileName: null,
+            appliedSpeed: config.speed,
+            appliedPlaybackSpeed: playback,
+            appliedFormat: config.format,
+            appliedBitrate: config.bitrate,
+            appliedPitchMode: config.pitchMode,
+            processingStatus: "pending",
+            processingProgress: 0,
+            processingError: null,
+            uploadStatus: "idle",
+            uploadProgress: 0,
+            uploadError: null,
+            operationId: null,
+            assetId: null,
+          };
+        })
+      );
+
+      setTracks((prev) => [...prev, ...newItems]);
+    },
+    [config]
+  );
+
+  const updateTrack = useCallback(
+    (id: string, patch: Partial<AudioTrackItem>) => {
+      setTracks((prev) =>
+        prev.map((item) => (item.id === id ? { ...item, ...patch } : item))
+      );
+    },
+    []
+  );
+
+  const handleRemoveTrack = useCallback((id: string) => {
+    setTracks((prev) => {
+      const target = prev.find((t) => t.id === id);
+      if (target?.outputUrl) {
+        URL.revokeObjectURL(target.outputUrl);
+      }
+      return prev.filter((t) => t.id !== id);
+    });
+  }, []);
+
+  const handleClearAll = useCallback(() => {
+    setTracks((prev) => {
+      prev.forEach((t) => {
+        if (t.outputUrl) URL.revokeObjectURL(t.outputUrl);
+      });
+      return [];
+    });
+  }, []);
+
+  const processSingleTrack = useCallback(
+    async (trackId: string) => {
+      const track = tracksRef.current.find((t) => t.id === trackId);
+      if (!track) return;
+
+      if (track.outputUrl) {
+        URL.revokeObjectURL(track.outputUrl);
+      }
+
+      const targetSpeed = config.speed;
+      const targetPlayback = formatPlaybackSpeed(targetSpeed);
+
+      updateTrack(trackId, {
+        processingStatus: "processing",
+        processingProgress: 1,
+        processingError: null,
+        appliedSpeed: targetSpeed,
+        appliedPlaybackSpeed: targetPlayback,
+        appliedFormat: config.format,
+        appliedBitrate: config.bitrate,
+        appliedPitchMode: config.pitchMode,
+      });
+
+      try {
+        const result = await convertAudioTrack({
+          file: track.file,
+          speed: targetSpeed,
+          format: config.format,
+          bitrate: config.bitrate,
+          pitchMode: config.pitchMode,
+          onProgress: (pct) => {
+            updateTrack(trackId, { processingProgress: pct });
+          },
+        });
+
+        updateTrack(trackId, {
+          processingStatus: "done",
+          processingProgress: 100,
+          outputBlob: result.blob,
+          outputUrl: result.url,
+          outputSize: result.blob.size,
+          outputFileName: result.fileName,
+          newDuration:
+            result.duration ??
+            (track.originalDuration !== null
+              ? track.originalDuration / targetSpeed
+              : null),
+        });
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : dict.errors.ffmpegLoad;
+        updateTrack(trackId, {
+          processingStatus: "error",
+          processingProgress: 0,
+          processingError: msg,
+        });
+      }
+    },
+    [config, dict.errors.ffmpegLoad, updateTrack]
+  );
+
+  const handleProcessAll = useCallback(async () => {
+    setIsProcessingAll(true);
+    try {
+      const idsToProcess = tracksRef.current
+        .filter((t) => t.processingStatus !== "done")
+        .map((t) => t.id);
+
+      const finalIds =
+        idsToProcess.length > 0
+          ? idsToProcess
+          : tracksRef.current.map((t) => t.id);
+
+      for (const id of finalIds) {
+        await processSingleTrack(id);
+      }
+    } finally {
+      setIsProcessingAll(false);
+    }
+  }, [processSingleTrack]);
+
+  const handleDownloadZip = useCallback(async () => {
+    setIsZipping(true);
+    try {
+      const zipBlob = await buildZipArchive(tracksRef.current);
+      const url = URL.createObjectURL(zipBlob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `CVA_STUDIO_V2_${config.speed}x_${config.format}.zip`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } finally {
+      setIsZipping(false);
+    }
+  }, [config.format, config.speed]);
+
+  const uploadSingleTrack = useCallback(
+    async (trackId: string) => {
+      const track = tracksRef.current.find((t) => t.id === trackId);
+      if (!track || track.processingStatus !== "done") return;
+
+      await uploadTrackToRoblox({
+        track,
+        settings,
+        description: config.descriptionTemplate,
+        onStateChange: (patch) => updateTrack(trackId, patch),
+      })
+        .then((assetId) => {
+          const tType: OwnerType =
+            activeProfile?.ownerType ?? settings.ownerType;
+          const tId =
+            activeProfile?.ownerId ??
+            (settings.ownerType === "group"
+              ? settings.groupId
+              : settings.userId);
+          const tName =
+            activeProfile?.ownerName || activeProfile?.label || tId;
+          const targetOwner = activeProfile
+            ? `${activeProfile.label} (${tType === "group" ? "Group" : "User"}: ${tId})`
+            : tType === "group"
+              ? `Group: ${tId}`
+              : `User: ${tId}`;
+          appendHistoryItem({
+            title: track.title,
+            assetId,
+            platform: "LOCAL",
+            speed: track.appliedSpeed,
+            playbackSpeed: track.appliedPlaybackSpeed,
+            format: `${track.appliedFormat} ${track.appliedBitrate} kbps`,
+            targetOwner,
+            targetType: tType,
+            targetId: tId,
+            targetName: tName,
+            apiProfileLabel: activeProfile?.label || "Default Profile",
+            uploadedBy: discordUser?.username || "Local Session",
+          });
+        })
+        .catch(() => {
+          // Error state already set inside uploadTrackToRoblox
+        });
+    },
+    [
+      activeProfile,
+      appendHistoryItem,
+      config.descriptionTemplate,
+      discordUser?.username,
+      settings,
+      updateTrack,
+    ]
+  );
+
+  const handleStartUpload = useCallback(async () => {
+    const candidates = tracksRef.current.filter(
+      (t) => t.processingStatus === "done" && t.uploadStatus !== "done"
+    );
+    if (candidates.length === 0) return;
+
+    setIsUploading(true);
+    try {
+      let cursor = 0;
+      const workerCount = Math.min(settings.concurrency, candidates.length);
+
+      const workers = Array.from({ length: workerCount }, async () => {
+        while (cursor < candidates.length) {
+          const current = candidates[cursor];
+          cursor += 1;
+          await uploadSingleTrack(current.id);
+          if (cursor < candidates.length && settings.delayMs > 0) {
+            await new Promise((r) => setTimeout(r, settings.delayMs));
+          }
+        }
+      });
+
+      await Promise.all(workers);
+    } finally {
+      setIsUploading(false);
+    }
+  }, [settings.concurrency, settings.delayMs, uploadSingleTrack]);
+
+  const updateMultiLinkItem = useCallback(
+    (id: string, patch: Partial<MultiLinkItem>) => {
+      setMultiLinkItems((prev) =>
+        prev.map((item) => (item.id === id ? { ...item, ...patch } : item))
+      );
+    },
+    []
+  );
+
+  const runSingleMultiLinkItem = useCallback(
+    async (
+      item: MultiLinkItem,
+      downloadTarget?: string,
+      skipMetadata?: boolean
+    ) => {
+      const targetSpeed = config.speed;
+      const targetPlayback = formatPlaybackSpeed(targetSpeed);
+      const targetFormat = config.format;
+      const targetBitrate = config.bitrate;
+
+      if (autoUploadMultiLink) {
+        const hasApiKey = Boolean(settings.apiKey.trim());
+        const hasOwner =
+          settings.ownerType === "group"
+            ? Boolean(settings.groupId.trim())
+            : Boolean(settings.userId.trim());
+        if (!hasApiKey || !hasOwner) {
+          updateMultiLinkItem(item.id, {
+            status: "error",
+            progress: 0,
+            error: dict.multilink.missingApiWarning,
+          });
+          return;
+        }
+      }
+
+      const description =
+        config.descriptionTemplate ||
+        buildDescriptionTemplate(targetSpeed, targetFormat, targetBitrate);
+      const ownerId =
+        settings.ownerType === "group"
+          ? settings.groupId.trim()
+          : settings.userId.trim();
+
+      let lastProgressTick = 0;
+      let lastStatus: string = item.status;
+
+      try {
+        updateMultiLinkItem(item.id, {
+          status: skipMetadata ? "downloading" : "extracting",
+          progress: skipMetadata ? 28 : 10,
+          error: null,
+          rateLimitNotice: null,
+          appliedSpeed: targetSpeed,
+          appliedPlaybackSpeed: targetPlayback,
+          appliedFormat: targetFormat,
+          appliedBitrate: targetBitrate,
+        });
+
+        const res = await fetchWithTimeout(
+          "/api/extract/process-and-upload",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              url: item.url,
+              downloadTarget: downloadTarget || item.url,
+              title: item.title,
+              duration: item.duration,
+              skipMetadata,
+              speed: targetSpeed,
+              format: targetFormat,
+              bitrate: targetBitrate,
+              pitchMode: config.pitchMode,
+              description,
+              autoUpload: autoUploadMultiLink,
+              apiKey: settings.apiKey,
+              ownerType: settings.ownerType,
+              ownerId,
+            }),
+          },
+          180000
+        );
+
+        if (!res.ok || !res.body) {
+          const errData = await parseJsonResponseSafe<{ error?: string }>(
+            res
+          ).catch(() => ({ error: undefined }));
+          throw new Error(errData.error || `HTTP ${res.status}`);
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let finalTitle = item.title;
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+
+          buffer += decoder.decode(value, { stream: true });
+          const events = buffer.split("\n\n");
+          buffer = events.pop() ?? "";
+
+          for (const rawEvent of events) {
+            const line = rawEvent
+              .split("\n")
+              .find((l) => l.startsWith("data: "));
+            if (!line) continue;
+
+            const evt = JSON.parse(line.slice(6)) as {
+              status?: MultiLinkItem["status"] | "metadata";
+              title?: string;
+              duration?: number | null;
+              progress?: number;
+              assetId?: string;
+              rateLimitNotice?: string | null;
+              error?: string;
+            };
+
+            if (evt.title) {
+              finalTitle = evt.title;
+            }
+
+            if (evt.status === "metadata") {
+              updateMultiLinkItem(item.id, {
+                title: finalTitle,
+                duration: evt.duration ?? item.duration,
+                progress: evt.progress ?? 22,
+              });
+              continue;
+            }
+
+            if (evt.status === "done") {
+              updateMultiLinkItem(item.id, {
+                status: "done",
+                title: finalTitle,
+                duration: evt.duration ?? item.duration,
+                progress: 100,
+                assetId: evt.assetId ?? null,
+                rateLimitNotice: null,
+                error: null,
+              });
+
+              if (evt.assetId) {
+                const tType: OwnerType =
+                  activeProfile?.ownerType ?? settings.ownerType;
+                const tId = activeProfile?.ownerId ?? ownerId;
+                const tName =
+                  activeProfile?.ownerName || activeProfile?.label || tId;
+                const targetOwner = activeProfile
+                  ? `${activeProfile.label} (${tType === "group" ? "Group" : "User"}: ${tId})`
+                  : tType === "group"
+                    ? `Group: ${tId}`
+                    : `User: ${tId}`;
+
+                appendHistoryItem({
+                  title: finalTitle,
+                  assetId: evt.assetId,
+                  platform: item.platform,
+                  speed: targetSpeed,
+                  playbackSpeed: targetPlayback,
+                  format: `${targetFormat} ${targetBitrate} kbps`,
+                  targetOwner,
+                  targetType: tType,
+                  targetId: tId,
+                  targetName: tName,
+                  apiProfileLabel: activeProfile?.label || "Default Profile",
+                  uploadedBy: discordUser?.username || "Local Session",
+                });
+              }
+              return;
+            }
+
+            if (evt.status === "error") {
+              throw new Error(evt.error || "Pipeline gagal diproses.");
+            }
+
+            // Throttle pure progress updates every 160ms; apply status/rateLimitNotice changes immediately
+            const now = performance.now();
+            const statusChanged = Boolean(evt.status && evt.status !== lastStatus);
+            if (
+              statusChanged ||
+              evt.rateLimitNotice !== undefined ||
+              now - lastProgressTick >= 160
+            ) {
+              lastProgressTick = now;
+              if (evt.status) lastStatus = evt.status;
+              updateMultiLinkItem(item.id, {
+                ...(evt.status ? { status: evt.status } : {}),
+                ...(evt.progress !== undefined ? { progress: evt.progress } : {}),
+                ...(evt.rateLimitNotice !== undefined
+                  ? { rateLimitNotice: evt.rateLimitNotice }
+                  : {}),
+              });
+            }
+          }
+        }
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : "Pipeline gagal diproses.";
+        updateMultiLinkItem(item.id, {
+          status: "error",
+          progress: 0,
+          rateLimitNotice: null,
+          error: message,
+        });
+      }
+    },
+    [
+      activeProfile,
+      appendHistoryItem,
+      autoUploadMultiLink,
+      config.bitrate,
+      config.descriptionTemplate,
+      config.format,
+      config.pitchMode,
+      config.speed,
+      dict.multilink.missingApiWarning,
+      discordUser?.username,
+      settings.apiKey,
+      settings.groupId,
+      settings.ownerType,
+      settings.userId,
+      updateMultiLinkItem,
+    ]
+  );
+
+  const handleStartMultiLinkPipeline = useCallback(
+    async (urls: string[]) => {
+      const startedAt = performance.now();
+      setIsMultiLinkRunning(true);
+      setMultiLinkElapsed(null);
+
+      const playback = formatPlaybackSpeed(config.speed);
+
+      try {
+        // First expand any playlists / fetch real titles immediately
+        const expandedQueue: {
+          item: MultiLinkItem;
+          downloadTarget: string;
+          hasMetadata: boolean;
+        }[] = [];
+
+        for (const url of urls) {
+          const baseId = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+          const platform = detectPlatform(url);
+          const placeholder: MultiLinkItem = {
+            id: baseId,
+            url,
+            platform,
+            title: url,
+            duration: null,
+            status: "extracting",
+            progress: 8,
+            error: null,
+            appliedSpeed: config.speed,
+            appliedPlaybackSpeed: playback,
+            appliedFormat: config.format,
+            appliedBitrate: config.bitrate,
+            assetId: null,
+            outputUrl: null,
+            outputFileName: null,
+          };
+
+          setMultiLinkItems((prev) => [...prev, placeholder]);
+
+          try {
+            const metaRes = await fetchWithTimeout(
+              "/api/extract/metadata",
+              {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ url }),
+              },
+              45000
+            );
+            const metaData = await parseJsonResponseSafe<{
+              items?: {
+                url: string;
+                title: string;
+                duration: number | null;
+                platform: MultiLinkItem["platform"];
+                downloadTarget: string;
+              }[];
+              error?: string;
+            }>(metaRes);
+
+            if (!metaRes.ok || !metaData.items || metaData.items.length === 0) {
+              throw new Error(metaData.error || "Gagal mengambil metadata.");
+            }
+
+            const first = metaData.items[0];
+            const firstItem: MultiLinkItem = {
+              ...placeholder,
+              url: first.url,
+              platform: first.platform,
+              title: first.title,
+              duration: first.duration,
+              status: "pending",
+              progress: 15,
+            };
+            updateMultiLinkItem(baseId, firstItem);
+            expandedQueue.push({
+              item: firstItem,
+              downloadTarget: first.downloadTarget,
+              hasMetadata: true,
+            });
+
+            // If playlist returned additional tracks
+            if (metaData.items.length > 1) {
+              const extraItems: MultiLinkItem[] = metaData.items
+                .slice(1)
+                .map((entry, idx) => {
+                  const extra: MultiLinkItem = {
+                    id: `${baseId}_pl_${idx}`,
+                    url: entry.url,
+                    platform: entry.platform,
+                    title: entry.title,
+                    duration: entry.duration,
+                    status: "pending",
+                    progress: 15,
+                    error: null,
+                    appliedSpeed: config.speed,
+                    appliedPlaybackSpeed: playback,
+                    appliedFormat: config.format,
+                    appliedBitrate: config.bitrate,
+                    assetId: null,
+                    outputUrl: null,
+                    outputFileName: null,
+                  };
+                  expandedQueue.push({
+                    item: extra,
+                    downloadTarget: entry.downloadTarget,
+                    hasMetadata: true,
+                  });
+                  return extra;
+                });
+              setMultiLinkItems((prev) => [...prev, ...extraItems]);
+            }
+          } catch (err) {
+            const message =
+              err instanceof Error ? err.message : "Gagal mengambil judul.";
+            updateMultiLinkItem(baseId, {
+              status: "error",
+              progress: 0,
+              error: message,
+            });
+          }
+        }
+
+        // Parallel Worker Pool (3-4+ concurrent tracks: download + native FFmpeg + Roblox upload + fast polling)
+        let cursor = 0;
+        const workerCount = Math.min(
+          Math.max(1, settings.concurrency),
+          expandedQueue.length
+        );
+
+        const workers = Array.from({ length: workerCount }, async () => {
+          while (cursor < expandedQueue.length) {
+            const entry = expandedQueue[cursor];
+            cursor += 1;
+            const latest =
+              multiLinkRef.current.find((m) => m.id === entry.item.id) ??
+              entry.item;
+            await runSingleMultiLinkItem(
+              latest,
+              entry.downloadTarget,
+              entry.hasMetadata
+            );
+          }
+        });
+
+        await Promise.all(workers);
+      } finally {
+        setMultiLinkElapsed((performance.now() - startedAt) / 1000);
+        setIsMultiLinkRunning(false);
+      }
+    },
+    [
+      config.bitrate,
+      config.format,
+      config.speed,
+      runSingleMultiLinkItem,
+      updateMultiLinkItem,
+    ]
+  );
+
+  const handleRetryMultiLink = useCallback(
+    async (id: string) => {
+      const target = multiLinkRef.current.find((m) => m.id === id);
+      if (!target) return;
+      const startedAt = performance.now();
+      setIsMultiLinkRunning(true);
+      try {
+        await runSingleMultiLinkItem(target, target.url, false);
+      } finally {
+        setMultiLinkElapsed((performance.now() - startedAt) / 1000);
+        setIsMultiLinkRunning(false);
+      }
+    },
+    [runSingleMultiLinkItem]
+  );
+
+  const handleClearMultiLink = useCallback(() => {
+    setMultiLinkItems((prev) => {
+      prev.forEach((item) => {
+        if (item.outputUrl) URL.revokeObjectURL(item.outputUrl);
+      });
+      return [];
+    });
+    setMultiLinkElapsed(null);
+  }, []);
+
+  const handleExportHistoryToLuau = useCallback(
+    (items: UploadHistoryItem[]) => {
+      const mapped: AudioTrackItem[] = items.map((h) => ({
+        id: h.id,
+        file: new File([], `${h.title}.ogg`),
+        originalName: h.title,
+        title: h.title,
+        originalDuration: null,
+        newDuration: null,
+        originalSize: 0,
+        outputBlob: null,
+        outputUrl: null,
+        outputSize: null,
+        outputFileName: null,
+        appliedSpeed: h.speed,
+        appliedPlaybackSpeed: h.playbackSpeed,
+        appliedFormat: h.format.startsWith("MP3") ? "MP3" : "OGG",
+        appliedBitrate: h.format.includes("192") ? 192 : 256,
+        appliedPitchMode: "classic",
+        processingStatus: "done",
+        processingProgress: 100,
+        processingError: null,
+        uploadStatus: "done",
+        uploadProgress: 100,
+        uploadError: null,
+        operationId: null,
+        assetId: h.assetId,
+        moderationStatus: h.moderationStatus,
+        moderationReason: h.moderationReason,
+      }));
+      setHistoryExportOverride(mapped);
+      setActiveTab("export");
+    },
+    []
+  );
+
+  const exportableTracks = useMemo<AudioTrackItem[]>(() => {
+    if (historyExportOverride) {
+      return historyExportOverride;
+    }
+    const fromMultiLink: AudioTrackItem[] = multiLinkItems
+      .filter((m) => m.status === "done")
+      .map((m) => ({
+        id: m.id,
+        file: new File([], m.outputFileName || `${m.title}.ogg`),
+        originalName: m.url,
+        title: m.title,
+        originalDuration: m.duration,
+        newDuration: m.duration,
+        originalSize: 0,
+        outputBlob: null,
+        outputUrl: m.outputUrl,
+        outputSize: null,
+        outputFileName: m.outputFileName,
+        appliedSpeed: m.appliedSpeed,
+        appliedPlaybackSpeed: m.appliedPlaybackSpeed,
+        appliedFormat: m.appliedFormat,
+        appliedBitrate: m.appliedBitrate,
+        appliedPitchMode: config.pitchMode,
+        processingStatus: "done",
+        processingProgress: 100,
+        processingError: null,
+        uploadStatus: m.assetId ? "done" : "idle",
+        uploadProgress: m.assetId ? 100 : 0,
+        uploadError: null,
+        operationId: null,
+        assetId: m.assetId,
+      }));
+    return [...tracks, ...fromMultiLink];
+  }, [config.pitchMode, historyExportOverride, multiLinkItems, tracks]);
+
+  const apiStatus: "connected" | "unconfigured" | "error" = testResult
+    ? testResult.ok
+      ? "connected"
+      : "error"
+    : settings.apiKey.trim()
+      ? "connected"
+      : "unconfigured";
+
+  const uploadedCount =
+    tracks.filter((t) => t.uploadStatus === "done").length +
+    multiLinkItems.filter((m) => m.status === "done" && Boolean(m.assetId))
+      .length;
+
+  return (
+    <div className="min-h-screen pb-16">
+      {(!hasJoinedDiscord || isEditingProfile) && (
+        <DiscordGate
+          locale={locale}
+          dict={dict}
+          oauthConfigured={oauthConfigured}
+          initialProfile={discordUser}
+          isEditing={isEditingProfile}
+          onCancelEdit={() => setIsEditingProfile(false)}
+          onEnter={handleSaveDiscordProfile}
+        />
+      )}
+
+      <TopNav
+        locale={locale}
+        dict={dict}
+        activeTab={activeTab}
+        onTabChange={(tab) => {
+          if (tab !== "export") setHistoryExportOverride(null);
+          setActiveTab(tab);
+        }}
+        apiStatus={apiStatus}
+        queueCount={tracks.length}
+        multiLinkCount={multiLinkItems.length}
+        uploadedCount={uploadedCount}
+        historyCount={uploadHistory.length}
+        discordUser={discordUser}
+        onEditProfile={() => setIsEditingProfile(true)}
+        onLogoutProfile={handleLogoutDiscordProfile}
+        apiProfiles={apiProfiles}
+        activeApiProfileId={activeProfileId}
+        onSwitchApiProfile={handleSwitchApiProfile}
+      />
+
+      <main className="mx-auto mt-6 max-w-7xl space-y-5 px-4 sm:px-6">
+        {activeTab === "processor" && (
+          <>
+            <AudioDropzone dict={dict} onFilesAdded={handleFilesAdded} />
+            <GlobalControls
+              dict={dict}
+              config={config}
+              onChange={updateConfig}
+            />
+            <QueueTable
+              dict={dict}
+              tracks={tracks}
+              isProcessingAll={isProcessingAll}
+              isZipping={isZipping}
+              onUpdateTitle={(id, title) => updateTrack(id, { title })}
+              onRemoveTrack={handleRemoveTrack}
+              onClearAll={handleClearAll}
+              onProcessAll={handleProcessAll}
+              onProcessOne={processSingleTrack}
+              onDownloadZip={handleDownloadZip}
+            />
+          </>
+        )}
+
+        {activeTab === "multilink" && (
+          <MultiLinkAutoPanel
+            dict={dict}
+            config={config}
+            settings={settings}
+            discordUser={discordUser}
+            items={multiLinkItems}
+            isRunning={isMultiLinkRunning}
+            isCheckingModeration={isCheckingModeration}
+            elapsedSeconds={multiLinkElapsed}
+            autoUploadEnabled={autoUploadMultiLink}
+            onToggleAutoUpload={setAutoUploadMultiLink}
+            onStartPipeline={handleStartMultiLinkPipeline}
+            onRetryItem={handleRetryMultiLink}
+            onCheckModeration={handleCheckModeration}
+            onUpdateTitle={(id, title) => updateMultiLinkItem(id, { title })}
+            onClearItems={handleClearMultiLink}
+            onGoToSettings={() => setActiveTab("settings")}
+          />
+        )}
+
+        {activeTab === "upload" && (
+          <AutoUploadPanel
+            dict={dict}
+            tracks={tracks}
+            settings={settings}
+            descriptionTemplate={config.descriptionTemplate}
+            isUploading={isUploading}
+            isCheckingModeration={isCheckingModeration}
+            onStartUpload={handleStartUpload}
+            onRetryOne={uploadSingleTrack}
+            onCheckModeration={handleCheckModeration}
+            onGoToSettings={() => setActiveTab("settings")}
+          />
+        )}
+
+        {activeTab === "history" && (
+          <UploadHistoryPanel
+            dict={dict}
+            history={uploadHistory}
+            hasApiKey={Boolean(settings.apiKey.trim())}
+            isCheckingModeration={isCheckingModeration}
+            onBulkCheckModeration={handleCheckModeration}
+            onDeleteItem={handleDeleteHistoryItem}
+            onExportToLuau={handleExportHistoryToLuau}
+          />
+        )}
+
+        {activeTab === "export" && (
+          <ExportLuauPanel dict={dict} tracks={exportableTracks} />
+        )}
+
+        {activeTab === "settings" && (
+          <ApiSettingsPanel
+            dict={dict}
+            profiles={apiProfiles}
+            activeProfileId={activeProfileId}
+            settings={settings}
+            onSaveProfile={handleSaveApiProfile}
+            onSwitchProfile={handleSwitchApiProfile}
+            onDeleteProfile={handleDeleteApiProfile}
+            onProfileTestResult={handleProfileTestResult}
+            onChangeConcurrency={handleChangeConcurrency}
+            testResult={testResult}
+          />
+        )}
+
+        {activeTab === "guide" && <GuidePanel />}
+      </main>
+    </div>
+  );
+}

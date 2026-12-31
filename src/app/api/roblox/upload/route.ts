@@ -1,0 +1,141 @@
+import { NextRequest, NextResponse } from "next/server";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+export const maxDuration = 60;
+
+const ROBLOX_ASSETS_URL = "https://apis.roblox.com/assets/v1/assets";
+
+function sanitizeRobloxAssetName(rawTitle: unknown): string {
+  const input = typeof rawTitle === "string" ? rawTitle : "";
+  const cleaned = input
+    .replace(/[\u0000-\u001F\u007F]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 50)
+    .trim();
+
+  return cleaned || "CVA Audio Track";
+}
+
+function mapHttpErrorMessage(status: number, rawMessage: string): string {
+  switch (status) {
+    case 400:
+      return `400 Bad Request: ${rawMessage || "Invalid asset request payload or audio format."}`;
+    case 401:
+      return "401 Unauthorized: API Key tidak valid atau sudah kedaluwarsa.";
+    case 403:
+      return "403 Forbidden: API Key tidak memiliki permission assets:write atau akses ke User/Group ID.";
+    case 429:
+      return "429 Too Many Requests: Batas rate-limit Roblox Open Cloud tercapai. Coba kurangi konkurensi atau tambah jeda.";
+    default:
+      return `${status} Error: ${rawMessage || "Gagal menghubungi Roblox Open Cloud API."}`;
+  }
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    const apiKey = req.headers.get("x-api-key")?.trim();
+    if (!apiKey) {
+      return NextResponse.json(
+        { error: "401 Unauthorized: Header x-api-key wajib diisi." },
+        { status: 401 }
+      );
+    }
+
+    const incomingForm = await req.formData();
+    const requestJson = incomingForm.get("request");
+    const fileContent = incomingForm.get("fileContent");
+
+    if (typeof requestJson !== "string" || !(fileContent instanceof Blob)) {
+      return NextResponse.json(
+        {
+          error:
+            "400 Bad Request: Payload multipart/form-data harus menyertakan 'request' (JSON) dan 'fileContent' (file audio).",
+        },
+        { status: 400 }
+      );
+    }
+
+    // Validate JSON structure and sanitize displayName (max 50 chars) before forwarding
+    let parsedRequest: Record<string, unknown>;
+    try {
+      parsedRequest = JSON.parse(requestJson) as Record<string, unknown>;
+    } catch {
+      return NextResponse.json(
+        { error: "400 Bad Request: Field 'request' bukan JSON yang valid." },
+        { status: 400 }
+      );
+    }
+
+    parsedRequest.displayName = sanitizeRobloxAssetName(
+      parsedRequest.displayName
+    );
+
+    const forwardForm = new FormData();
+    forwardForm.append("request", JSON.stringify(parsedRequest));
+    const fileName =
+      fileContent instanceof File && fileContent.name
+        ? fileContent.name
+        : "audio.ogg";
+    forwardForm.append("fileContent", fileContent, fileName);
+
+    const robloxRes = await fetch(ROBLOX_ASSETS_URL, {
+      method: "POST",
+      headers: {
+        "x-api-key": apiKey,
+      },
+      body: forwardForm,
+    });
+
+    const responseText = await robloxRes.text();
+    let responseJson: Record<string, unknown> = {};
+    try {
+      responseJson = responseText
+        ? (JSON.parse(responseText) as Record<string, unknown>)
+        : {};
+    } catch {
+      responseJson = { message: responseText };
+    }
+
+    if (!robloxRes.ok) {
+      const detail =
+        (typeof responseJson.message === "string" && responseJson.message) ||
+        (typeof responseJson.error === "string" && responseJson.error) ||
+        responseText;
+
+      const retryAfterHeader = robloxRes.headers.get("retry-after");
+      let retryAfterMs: number | undefined;
+      if (retryAfterHeader) {
+        const seconds = Number(retryAfterHeader);
+        if (Number.isFinite(seconds) && seconds > 0) {
+          retryAfterMs = Math.round(seconds * 1000);
+        }
+      }
+
+      return NextResponse.json(
+        {
+          error: mapHttpErrorMessage(robloxRes.status, detail),
+          status: robloxRes.status,
+          retryAfterMs,
+          raw: responseJson,
+        },
+        {
+          status: robloxRes.status,
+          headers: retryAfterHeader
+            ? { "Retry-After": retryAfterHeader }
+            : undefined,
+        }
+      );
+    }
+
+    return NextResponse.json(responseJson, { status: robloxRes.status });
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : "Internal proxy error";
+    return NextResponse.json(
+      { error: `500 Proxy Error: ${message}` },
+      { status: 500 }
+    );
+  }
+}
