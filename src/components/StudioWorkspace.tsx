@@ -123,7 +123,6 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
   const [isCheckingModeration, setIsCheckingModeration] = useState(false);
   const [hasJoinedDiscord, setHasJoinedDiscord] = useState<boolean>(true);
   const [discordUser, setDiscordUser] = useState<CvaDiscordProfile | null>(null);
-  const [oauthConfigured, setOauthConfigured] = useState(false);
   const [isEditingProfile, setIsEditingProfile] = useState(false);
   const [historyExportOverride, setHistoryExportOverride] = useState<
     AudioTrackItem[] | null
@@ -139,10 +138,12 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
     try {
       const joined = localStorage.getItem(DISCORD_JOINED_KEY) === "true";
       const rawUser = localStorage.getItem(DISCORD_USER_KEY);
+      let loadedUserId: string | undefined;
       if (rawUser) {
         const parsedUser = JSON.parse(rawUser) as CvaDiscordProfile;
         setDiscordUser(parsedUser);
         setHasJoinedDiscord(joined);
+        loadedUserId = parsedUser.userId;
       } else {
         setHasJoinedDiscord(false);
       }
@@ -212,35 +213,45 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
           setUploadHistory(parsedHist);
         }
       }
+
+      if (loadedUserId) {
+        fetch(`/api/history?userId=${encodeURIComponent(loadedUserId)}`)
+          .then((res) => res.json())
+          .then((data: { items?: UploadHistoryItem[] }) => {
+            if (!Array.isArray(data.items) || data.items.length === 0) return;
+            setUploadHistory((prev) => {
+              const seen = new Set(prev.map((p) => p.id));
+              const merged = [...prev];
+              for (const srvItem of data.items!) {
+                if (!seen.has(srvItem.id)) {
+                  merged.push(srvItem);
+                  seen.add(srvItem.id);
+                }
+              }
+              merged.sort(
+                (a, b) =>
+                  new Date(b.uploadedAt).getTime() -
+                  new Date(a.uploadedAt).getTime()
+              );
+              try {
+                localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(merged));
+              } catch {
+                // ignore
+              }
+              return merged;
+            });
+          })
+          .catch(() => {
+            // ignore offline history fetch
+          });
+      }
     } catch {
       setHasJoinedDiscord(false);
     }
-
-    // Optional OAuth2 profile sync if configured in .env.local
-    fetch("/api/auth/session")
-      .then((res) => res.json())
-      .then(
-        (data: { configured?: boolean; profile?: CvaDiscordProfile | null }) => {
-          setOauthConfigured(Boolean(data.configured));
-          if (data.profile) {
-            setDiscordUser(data.profile);
-            setHasJoinedDiscord(true);
-            try {
-              localStorage.setItem(DISCORD_JOINED_KEY, "true");
-              localStorage.setItem(
-                DISCORD_USER_KEY,
-                JSON.stringify(data.profile)
-              );
-            } catch {
-              // ignore
-            }
-          }
-        }
-      )
-      .catch(() => {
-        // ignore
-      });
   }, []);
+
+  const discordUserRef = useRef<CvaDiscordProfile | null>(discordUser);
+  discordUserRef.current = discordUser;
 
   const appendHistoryItem = useCallback(
     (entry: Omit<UploadHistoryItem, "id" | "uploadedAt" | "moderationStatus">) => {
@@ -260,6 +271,17 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
         }
         return next;
       });
+
+      const uid = discordUserRef.current?.userId;
+      if (uid) {
+        fetch("/api/history", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ userId: uid, item: newEntry }),
+        }).catch(() => {
+          // ignore
+        });
+      }
     },
     []
   );
@@ -369,6 +391,13 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
       }
       return next;
     });
+    const uid = discordUserRef.current?.userId;
+    if (uid) {
+      fetch(
+        `/api/history?userId=${encodeURIComponent(uid)}&id=${encodeURIComponent(id)}`,
+        { method: "DELETE" }
+      ).catch(() => {});
+    }
   }, []);
 
   const activeProfile = useMemo(
@@ -446,6 +475,15 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
           }
           return next;
         });
+
+        const uid = discordUserRef.current?.userId;
+        if (uid) {
+          fetch("/api/history", {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ userId: uid, updates: resultMap }),
+          }).catch(() => {});
+        }
       } finally {
         setIsCheckingModeration(false);
       }
@@ -463,6 +501,36 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
     setDiscordUser(profile);
     setHasJoinedDiscord(true);
     setIsEditingProfile(false);
+
+    if (profile.userId) {
+      fetch(`/api/history?userId=${encodeURIComponent(profile.userId)}`)
+        .then((res) => res.json())
+        .then((data: { items?: UploadHistoryItem[] }) => {
+          if (!Array.isArray(data.items) || data.items.length === 0) return;
+          setUploadHistory((prev) => {
+            const seen = new Set(prev.map((p) => p.id));
+            const merged = [...prev];
+            for (const srvItem of data.items!) {
+              if (!seen.has(srvItem.id)) {
+                merged.push(srvItem);
+                seen.add(srvItem.id);
+              }
+            }
+            merged.sort(
+              (a, b) =>
+                new Date(b.uploadedAt).getTime() -
+                new Date(a.uploadedAt).getTime()
+            );
+            try {
+              localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(merged));
+            } catch {
+              // ignore
+            }
+            return merged;
+          });
+        })
+        .catch(() => {});
+    }
   }, []);
 
   const handleLogoutDiscordProfile = useCallback(() => {
@@ -472,7 +540,6 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
     } catch {
       // ignore
     }
-    fetch("/api/auth/session", { method: "DELETE" }).catch(() => {});
     setDiscordUser(null);
     setHasJoinedDiscord(false);
     setIsEditingProfile(false);
@@ -1408,9 +1475,7 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
     <div className="min-h-screen pb-16">
       {(!hasJoinedDiscord || isEditingProfile) && (
         <DiscordGate
-          locale={locale}
           dict={dict}
-          oauthConfigured={oauthConfigured}
           initialProfile={discordUser}
           isEditing={isEditingProfile}
           onCancelEdit={() => setIsEditingProfile(false)}
@@ -1439,7 +1504,11 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
         onSwitchApiProfile={handleSwitchApiProfile}
       />
 
-      <main className="mx-auto mt-6 max-w-7xl space-y-5 px-4 sm:px-6">
+      <main
+        className={`mx-auto mt-6 max-w-7xl space-y-5 px-4 sm:px-6 ${
+          hasJoinedDiscord && !isEditingProfile ? "dashboard-stagger-in" : ""
+        }`}
+      >
         {activeTab === "processor" && (
           <>
             <AudioDropzone dict={dict} onFilesAdded={handleFilesAdded} />

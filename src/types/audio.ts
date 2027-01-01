@@ -124,11 +124,12 @@ export interface MultiLinkItem {
 }
 
 export interface CvaDiscordProfile {
+  userId?: string;
   displayName: string;
   username: string;
   avatarUrl: string | null;
   joinedAt: string;
-  mode: "manual" | "oauth";
+  mode: "manual";
 }
 
 export interface UploadHistoryItem {

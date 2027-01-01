@@ -89,3 +89,103 @@ body {
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(255, 255, 255, 0.24);
 }
+
+/* Runaway Glassy Black Animations */
+@keyframes glass-shimmer-sweep {
+  0% {
+    transform: translateX(-140%) skewX(-18deg);
+  }
+  55%,
+  100% {
+    transform: translateX(240%) skewX(-18deg);
+  }
+}
+
+@keyframes runaway-enter {
+  0% {
+    opacity: 0;
+    transform: translateY(28px) scale(0.95);
+    backdrop-filter: blur(4px) saturate(110%);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    backdrop-filter: blur(24px) saturate(140%);
+  }
+}
+
+@keyframes runaway-exit {
+  0% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: blur(0px);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-24px) scale(0.94);
+    filter: blur(10px);
+  }
+}
+
+@keyframes dashboard-fade-in {
+  0% {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.runaway-modal-enter {
+  animation: runaway-enter 380ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.runaway-modal-exit {
+  animation: runaway-exit 300ms cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
+.dashboard-stagger-in {
+  animation: dashboard-fade-in 420ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.glass-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.055) 50%,
+    transparent 100%
+  );
+  animation: glass-shimmer-sweep 6.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.glass-btn-sweep {
+  position: relative;
+  overflow: hidden;
+}
+
+.glass-btn-sweep::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 50%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.28) 50%,
+    transparent 100%
+  );
+  transform: translateX(-160%) skewX(-18deg);
+  transition: transform 520ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+
+.glass-btn-sweep:hover::before {
+  transform: translateX(260%) skewX(-18deg);
+}

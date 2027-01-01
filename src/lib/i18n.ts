@@ -243,9 +243,9 @@ export interface Dictionary {
     displayNamePlaceholder: string;
     usernameLabel: string;
     usernamePlaceholder: string;
-    oauthOptional: string;
     confirmJoined: string;
     saveProfile: string;
+    registering: string;
     waitingHint: string;
     validationError: string;
   };
@@ -499,11 +499,11 @@ const id: Dictionary = {
     displayNamePlaceholder: "Contoh: Budi",
     usernameLabel: "Username Discord",
     usernamePlaceholder: "Contoh: @budi_cva",
-    oauthOptional: "Atau Authorize dengan Discord (OAuth2)",
-    confirmJoined: "Saya Sudah Join, Masuk ke Converter",
+    confirmJoined: "Daftar & Masuk ke Converter",
     saveProfile: "Simpan Profil",
+    registering: "Mendaftarkan...",
     waitingHint:
-      "Klik tombol Join Discord CVA STUDIO di atas terlebih dahulu untuk mengisi profil.",
+      "Klik tombol Join Discord CVA STUDIO di atas atau langsung isi nama & username untuk mendaftar.",
     validationError: "Display Name dan Username Discord wajib diisi.",
   },
   errors: {
@@ -756,11 +756,11 @@ const en: Dictionary = {
     displayNamePlaceholder: "Example: Budi",
     usernameLabel: "Discord Username",
     usernamePlaceholder: "Example: @budi_cva",
-    oauthOptional: "Or Authorize with Discord (OAuth2)",
-    confirmJoined: "I Have Joined, Enter Converter",
+    confirmJoined: "Register & Enter Converter",
     saveProfile: "Save Profile",
+    registering: "Registering...",
     waitingHint:
-      "Click Join Discord CVA STUDIO above first to enter your profile.",
+      "Click Join Discord CVA STUDIO above or fill in your name & username to register.",
     validationError: "Display Name and Discord Username are required.",
   },
   errors: {

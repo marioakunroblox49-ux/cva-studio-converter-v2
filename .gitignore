@@ -22,6 +22,9 @@
 /bin/yt-dlp
 /bin/ffmpeg
 
+# Runtime local DB
+/data/
+
 # Misc
 .DS_Store
 *.pem
