@@ -1,41 +1,62 @@
 import { NextRequest, NextResponse } from "next/server";
-import { normalizeUserId, upsertUser } from "@/lib/server-db";
-import type { CvaDiscordProfile } from "@/types/audio";
+import { registerAccount, upsertUser } from "@/lib/server-db";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
   try {
-    const body = (await req.json()) as Partial<CvaDiscordProfile>;
+    const body = (await req.json()) as {
+      userId?: string;
+      displayName?: string;
+      username?: string;
+      password?: string;
+      isEdit?: boolean;
+    };
+
     const displayName = body?.displayName?.trim();
     const rawUsername = body?.username?.trim().replace(/^@+/, "");
+    const password = body?.password ?? "";
 
     if (!displayName || !rawUsername) {
       return NextResponse.json(
-        { error: "Display Name dan Username Discord wajib diisi." },
+        { error: "Nama lengkap dan username wajib diisi." },
         { status: 400 }
       );
     }
 
     const username = `@${rawUsername}`;
-    const userId = body.userId?.trim() || normalizeUserId(username);
 
-    const saved = upsertUser({
-      userId,
-      displayName,
-      username,
-      avatarUrl: null,
-      joinedAt: body.joinedAt || new Date().toISOString(),
-      mode: "manual",
-    });
+    if (body.isEdit && body.userId) {
+      const updated = upsertUser({
+        userId: body.userId,
+        displayName,
+        username,
+        avatarUrl: null,
+        joinedAt: new Date().toISOString(),
+        mode: "manual",
+      });
+      return NextResponse.json({ ok: true, user: updated });
+    }
 
-    return NextResponse.json({ ok: true, user: saved });
+    if (password.length < 6) {
+      return NextResponse.json(
+        { error: "Password minimal 6 karakter." },
+        { status: 400 }
+      );
+    }
+
+    const result = registerAccount({ displayName, username, password });
+    if (!result.ok) {
+      return NextResponse.json({ error: result.error }, { status: 409 });
+    }
+
+    return NextResponse.json({ ok: true, user: result.user });
   } catch (err) {
     return NextResponse.json(
       {
         error:
-          err instanceof Error ? err.message : "Gagal mendaftarkan profil.",
+          err instanceof Error ? err.message : "Gagal mendaftarkan akun.",
       },
       { status: 500 }
     );

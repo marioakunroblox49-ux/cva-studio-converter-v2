@@ -232,22 +232,26 @@ export interface Dictionary {
     exportOneLuau: string;
     deleteItem: string;
   };
-  discord: {
-    navJoin: string;
+  auth: {
     memberBadge: string;
     editProfile: string;
     logout: string;
-    gateSubtitle: string;
-    joinCommunity: string;
-    displayNameLabel: string;
-    displayNamePlaceholder: string;
+    subtitle: string;
+    loginTab: string;
+    registerTab: string;
+    fullNameLabel: string;
+    fullNamePlaceholder: string;
     usernameLabel: string;
     usernamePlaceholder: string;
-    confirmJoined: string;
+    passwordLabel: string;
+    passwordLoginPlaceholder: string;
+    passwordRegisterPlaceholder: string;
+    loginButton: string;
+    registerButton: string;
     saveProfile: string;
-    registering: string;
-    waitingHint: string;
+    processing: string;
     validationError: string;
+    passwordLengthError: string;
   };
   errors: {
     ffmpegLoad: string;
@@ -487,24 +491,27 @@ const id: Dictionary = {
     exportOneLuau: "Export ke Luau",
     deleteItem: "Hapus",
   },
-  discord: {
-    navJoin: "Join Discord",
+  auth: {
     memberBadge: "CVA Member",
-    editProfile: "Edit Profil / Ganti Akun",
+    editProfile: "Edit Profil",
     logout: "Keluar",
-    gateSubtitle:
-      "Silakan bergabung terlebih dahulu ke server Discord resmi CVA STUDIO untuk mengakses fitur Bulk Bypass & Auto-Upload Roblox.",
-    joinCommunity: "Join Discord CVA STUDIO",
-    displayNameLabel: "Display Name / Nama Discord",
-    displayNamePlaceholder: "Contoh: Budi",
-    usernameLabel: "Username Discord",
-    usernamePlaceholder: "Contoh: @budi_cva",
-    confirmJoined: "Daftar & Masuk ke Converter",
+    subtitle:
+      "Masuk atau daftar akun CVA STUDIO untuk menyimpan riwayat upload dan menggunakan seluruh fitur converter.",
+    loginTab: "Masuk",
+    registerTab: "Daftar",
+    fullNameLabel: "Nama Lengkap",
+    fullNamePlaceholder: "Masukkan nama lengkap",
+    usernameLabel: "Username",
+    usernamePlaceholder: "Masukkan username",
+    passwordLabel: "Password",
+    passwordLoginPlaceholder: "Masukkan password",
+    passwordRegisterPlaceholder: "Minimal 6 karakter",
+    loginButton: "Masuk",
+    registerButton: "Daftar",
     saveProfile: "Simpan Profil",
-    registering: "Mendaftarkan...",
-    waitingHint:
-      "Klik tombol Join Discord CVA STUDIO di atas atau langsung isi nama & username untuk mendaftar.",
-    validationError: "Display Name dan Username Discord wajib diisi.",
+    processing: "Memproses...",
+    validationError: "Semua kolom wajib diisi.",
+    passwordLengthError: "Password minimal 6 karakter.",
   },
   errors: {
     ffmpegLoad: "Gagal memuat engine FFmpeg.wasm. Periksa koneksi internet atau coba muat ulang halaman.",
@@ -744,24 +751,27 @@ const en: Dictionary = {
     exportOneLuau: "Export to Luau",
     deleteItem: "Delete",
   },
-  discord: {
-    navJoin: "Join Discord",
+  auth: {
     memberBadge: "CVA Member",
-    editProfile: "Edit Profile / Switch Account",
+    editProfile: "Edit Profile",
     logout: "Sign Out",
-    gateSubtitle:
-      "Please join the official CVA STUDIO Discord server first to access Bulk Bypass & Roblox Auto-Upload features.",
-    joinCommunity: "Join Discord CVA STUDIO",
-    displayNameLabel: "Display Name / Discord Name",
-    displayNamePlaceholder: "Example: Budi",
-    usernameLabel: "Discord Username",
-    usernamePlaceholder: "Example: @budi_cva",
-    confirmJoined: "Register & Enter Converter",
+    subtitle:
+      "Sign in or create a CVA STUDIO account to sync your upload history and access all converter tools.",
+    loginTab: "Sign In",
+    registerTab: "Sign Up",
+    fullNameLabel: "Full Name",
+    fullNamePlaceholder: "Enter full name",
+    usernameLabel: "Username",
+    usernamePlaceholder: "Enter username",
+    passwordLabel: "Password",
+    passwordLoginPlaceholder: "Enter password",
+    passwordRegisterPlaceholder: "Minimum 6 characters",
+    loginButton: "Sign In",
+    registerButton: "Sign Up",
     saveProfile: "Save Profile",
-    registering: "Registering...",
-    waitingHint:
-      "Click Join Discord CVA STUDIO above or fill in your name & username to register.",
-    validationError: "Display Name and Discord Username are required.",
+    processing: "Processing...",
+    validationError: "All fields are required.",
+    passwordLengthError: "Password must be at least 6 characters.",
   },
   errors: {
     ffmpegLoad: "Failed to load FFmpeg.wasm engine. Check your network connection or reload the page.",

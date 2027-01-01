@@ -33,7 +33,7 @@ import { QueueTable } from "./QueueTable";
 import { MultiLinkAutoPanel } from "./MultiLinkAutoPanel";
 import { AutoUploadPanel } from "./AutoUploadPanel";
 import { UploadHistoryPanel } from "./UploadHistoryPanel";
-import { DiscordGate } from "./DiscordGate";
+import { AuthModal } from "./AuthModal";
 import { ExportLuauPanel } from "./ExportLuauPanel";
 import { ApiSettingsPanel } from "./ApiSettingsPanel";
 import { GuidePanel } from "./GuidePanel";
@@ -1474,7 +1474,7 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
   return (
     <div className="min-h-screen pb-16">
       {(!hasJoinedDiscord || isEditingProfile) && (
-        <DiscordGate
+        <AuthModal
           dict={dict}
           initialProfile={discordUser}
           isEditing={isEditingProfile}

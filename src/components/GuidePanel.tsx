@@ -17,7 +17,6 @@ import {
   Lock,
 } from "lucide-react";
 import { SpotlightCard } from "./SpotlightCard";
-import { DISCORD_INVITE_URL } from "./DiscordGate";
 
 interface GuideSectionMeta {
   id: string;
@@ -510,28 +509,6 @@ export function GuidePanel() {
           </SpotlightCard>
         </div>
 
-        {/* Community Access Card */}
-        <SpotlightCard className="p-5">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <h4 className="text-sm font-semibold text-[#F5F5F7]">
-                Akses Komunitas CVA STUDIO
-              </h4>
-              <p className="mt-0.5 text-xs text-[#8E8E93]">
-                Butuh bantuan lebih lanjut atau pembaruan preset? Bergabung ke server Discord resmi CVA STUDIO.
-              </p>
-            </div>
-            <a
-              href={DISCORD_INVITE_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-2 rounded-xl bg-[#FFFFFF] px-4 py-2 text-xs font-semibold text-[#070709] transition-opacity hover:opacity-90"
-            >
-              <ExternalLink className="h-3.5 w-3.5 stroke-[1.75]" />
-              <span>Join Discord CVA STUDIO</span>
-            </a>
-          </div>
-        </SpotlightCard>
       </div>
     </div>
   );

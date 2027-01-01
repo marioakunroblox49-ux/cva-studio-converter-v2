@@ -1,9 +1,14 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { CvaDiscordProfile, UploadHistoryItem } from "@/types/audio";
 
+export interface StoredUserRecord extends CvaDiscordProfile {
+  passwordHash?: string;
+}
+
 export interface DatabaseSchema {
-  users: Record<string, CvaDiscordProfile>;
+  users: Record<string, StoredUserRecord>;
   history: Record<string, UploadHistoryItem[]>;
 }
 
@@ -46,11 +51,93 @@ export function normalizeUserId(username: string): string {
   return slug ? `cva_${slug}` : `cva_user_${Date.now()}`;
 }
 
+function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const hash = crypto.scryptSync(password, salt, 64).toString("hex");
+  return `${salt}:${hash}`;
+}
+
+function verifyPassword(password: string, stored: string): boolean {
+  const parts = stored.split(":");
+  if (parts.length !== 2) return false;
+  const [salt, expectedHex] = parts;
+  const derived = crypto.scryptSync(password, salt, 64);
+  const expected = Buffer.from(expectedHex, "hex");
+  if (derived.length !== expected.length) return false;
+  return crypto.timingSafeEqual(derived, expected);
+}
+
+function toPublicProfile(record: StoredUserRecord): CvaDiscordProfile {
+  return {
+    userId: record.userId,
+    displayName: record.displayName,
+    username: record.username,
+    avatarUrl: record.avatarUrl,
+    joinedAt: record.joinedAt,
+    mode: "manual",
+  };
+}
+
+export function registerAccount(params: {
+  displayName: string;
+  username: string;
+  password: string;
+}): { ok: true; user: CvaDiscordProfile } | { ok: false; error: string } {
+  const db = ensureDb();
+  const userId = normalizeUserId(params.username);
+
+  if (db.users[userId]?.passwordHash) {
+    return {
+      ok: false,
+      error: "Username sudah terdaftar. Silakan masuk melalui tab Masuk.",
+    };
+  }
+
+  const record: StoredUserRecord = {
+    userId,
+    displayName: params.displayName,
+    username: params.username,
+    avatarUrl: null,
+    joinedAt: new Date().toISOString(),
+    mode: "manual",
+    passwordHash: hashPassword(params.password),
+  };
+
+  db.users[userId] = record;
+  writeDb(db);
+  return { ok: true, user: toPublicProfile(record) };
+}
+
+export function loginAccount(params: {
+  username: string;
+  password: string;
+}): { ok: true; user: CvaDiscordProfile } | { ok: false; error: string } {
+  const db = ensureDb();
+  const userId = normalizeUserId(params.username);
+  const record = db.users[userId];
+
+  if (!record || !record.passwordHash) {
+    return {
+      ok: false,
+      error: "Username tidak ditemukan. Silakan daftar akun baru.",
+    };
+  }
+
+  if (!verifyPassword(params.password, record.passwordHash)) {
+    return {
+      ok: false,
+      error: "Password salah. Periksa kembali password Anda.",
+    };
+  }
+
+  return { ok: true, user: toPublicProfile(record) };
+}
+
 export function upsertUser(profile: CvaDiscordProfile): CvaDiscordProfile {
   const db = ensureDb();
   const userId = profile.userId || normalizeUserId(profile.username);
   const existing = db.users[userId];
-  const saved: CvaDiscordProfile = {
+  const saved: StoredUserRecord = {
     ...existing,
     ...profile,
     userId,
@@ -58,12 +145,13 @@ export function upsertUser(profile: CvaDiscordProfile): CvaDiscordProfile {
   };
   db.users[userId] = saved;
   writeDb(db);
-  return saved;
+  return toPublicProfile(saved);
 }
 
 export function getUserById(userId: string): CvaDiscordProfile | null {
   const db = ensureDb();
-  return db.users[userId] ?? null;
+  const record = db.users[userId];
+  return record ? toPublicProfile(record) : null;
 }
 
 export function getUserHistory(userId: string): UploadHistoryItem[] {
