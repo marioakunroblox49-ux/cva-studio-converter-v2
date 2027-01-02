@@ -1,6 +1,8 @@
 "use client";
 
-import React, { memo, useCallback, useMemo, useState } from "react";
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import gsap from "gsap";
+import { ScrollTrigger } from "gsap/ScrollTrigger";
 import {
   Link2,
   Play,
@@ -123,7 +125,7 @@ const MultiLinkResultRow = memo(function MultiLinkResultRow({
   };
 
   return (
-    <tr className="hover:bg-white/[0.02]">
+    <tr className="animate-tab-in transition-[transform,opacity,background-color] duration-200 hover:bg-white/[0.03]">
       <td className="py-3 pr-3">
         <span className="inline-flex rounded-md border border-white/15 bg-white/[0.06] px-2 py-0.5 font-mono text-[10px] font-semibold text-[#F5F5F7]">
           {item.platform}
@@ -307,10 +309,28 @@ export function MultiLinkAutoPanel({
     settings.targetName?.trim() ||
     (settings.ownerType === "group" ? "Group" : "Personal");
 
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    gsap.registerPlugin(ScrollTrigger);
+    const ctx = gsap.context(() => {
+      gsap.from(".gsap-stagger-card", {
+        y: 16,
+        opacity: 0,
+        duration: 0.55,
+        stagger: 0.08,
+        ease: "power3.out",
+        clearProps: "transform",
+      });
+    }, containerRef);
+
+    return () => ctx.revert();
+  }, []);
+
   return (
-    <div className="space-y-5">
+    <div ref={containerRef} className="space-y-5">
       {/* Multi-Platform Link Input Card */}
-      <SpotlightCard className="p-5 sm:p-6">
+      <SpotlightCard className="gsap-stagger-card p-5 sm:p-6">
         <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
           <div>
             <div className="flex items-center gap-2">
@@ -412,7 +432,7 @@ export function MultiLinkAutoPanel({
       </SpotlightCard>
 
       {/* Live Results Table */}
-      <SpotlightCard className="p-5 sm:p-6">
+      <SpotlightCard className="gsap-stagger-card p-5 sm:p-6">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <h3 className="text-sm font-semibold text-[#F5F5F7]">
             {dict.multilink.liveResultsTitle}

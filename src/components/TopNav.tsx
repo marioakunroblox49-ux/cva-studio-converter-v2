@@ -2,6 +2,8 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import gsap from "gsap";
+import { ScrollTrigger } from "gsap/ScrollTrigger";
 import {
   AudioLines,
   Link2,
@@ -62,8 +64,72 @@ export function TopNav({
 }: TopNavProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [apiMenuOpen, setApiMenuOpen] = useState(false);
+  const headerRef = useRef<HTMLElement>(null);
+  const innerRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const apiMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    gsap.registerPlugin(ScrollTrigger);
+    const ctx = gsap.context(() => {
+      if (headerRef.current) {
+        gsap.from(headerRef.current, {
+          y: 16,
+          opacity: 0,
+          duration: 0.55,
+          ease: "power3.out",
+          clearProps: "transform",
+        });
+      }
+
+      ScrollTrigger.create({
+        start: 10,
+        end: 999999,
+        onEnter: () => {
+          if (innerRef.current) {
+            gsap.to(innerRef.current, {
+              paddingTop: 8,
+              paddingBottom: 8,
+              duration: 0.35,
+              ease: "power2.out",
+            });
+          }
+          if (headerRef.current) {
+            gsap.to(headerRef.current, {
+              backgroundColor: "rgba(9, 9, 11, 0.96)",
+              backdropFilter: "blur(24px)",
+              boxShadow: "0 12px 40px rgba(0, 0, 0, 0.78)",
+              borderBottomColor: "rgba(255, 255, 255, 0.14)",
+              duration: 0.35,
+              ease: "power2.out",
+            });
+          }
+        },
+        onLeaveBack: () => {
+          if (innerRef.current) {
+            gsap.to(innerRef.current, {
+              paddingTop: 12,
+              paddingBottom: 12,
+              duration: 0.35,
+              ease: "power2.out",
+            });
+          }
+          if (headerRef.current) {
+            gsap.to(headerRef.current, {
+              backgroundColor: "rgba(9, 9, 11, 0.85)",
+              backdropFilter: "blur(24px)",
+              boxShadow: "0 0 0 rgba(0, 0, 0, 0)",
+              borderBottomColor: "rgba(255, 255, 255, 0.10)",
+              duration: 0.35,
+              ease: "power2.out",
+            });
+          }
+        },
+      });
+    }, headerRef);
+
+    return () => ctx.revert();
+  }, []);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -152,8 +218,14 @@ export function TopNav({
         : dict.apiBadge.unconfigured;
 
   return (
-    <header className="liquid-glass-nav sticky top-0 z-40">
-      <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+    <header
+      ref={headerRef}
+      className="liquid-glass-nav sticky top-0 z-50 border-b border-white/10 bg-zinc-950/85 backdrop-blur-xl"
+    >
+      <div
+        ref={innerRef}
+        className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6"
+      >
         <div className="flex items-center gap-3">
           <div className="h-9 w-9 overflow-hidden rounded-xl border border-white/15 bg-black">
             <img
@@ -180,7 +252,7 @@ export function TopNav({
                 key={tab.id}
                 type="button"
                 onClick={() => onTabChange(tab.id)}
-                className={`flex shrink-0 items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-medium transition-all ${
+                className={`flex shrink-0 items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-medium transition-all duration-200 hover:-translate-y-0.5 active:scale-[0.98] ${
                   isActive
                     ? "bg-[#FFFFFF] text-[#070709] shadow-sm"
                     : "text-[#8E8E93] hover:bg-white/[0.06] hover:text-[#F5F5F7]"

@@ -1603,7 +1603,7 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
       />
 
       <main
-        className={`mx-auto mt-6 max-w-7xl space-y-5 px-4 sm:px-6 ${
+        className={`relative z-0 mx-auto max-w-7xl space-y-5 px-4 pt-6 sm:px-6 ${
           hasJoinedDiscord && !isEditingProfile ? "dashboard-stagger-in" : ""
         }`}
       >
