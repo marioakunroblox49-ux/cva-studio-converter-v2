@@ -213,7 +213,7 @@ export async function runYtDlp(
 
 async function fetchOEmbedTitle(
   oembedEndpoint: string,
-  timeoutMs = 3000
+  timeoutMs = 2500
 ): Promise<{ title: string; author?: string } | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -459,9 +459,10 @@ export async function extractUrlMetadata(
 export async function downloadAudioWithRetry(
   rawTarget: string,
   outputTemplate: string,
-  titleHint?: string
+  titleHint?: string,
+  onStatus?: (notice: string) => void
 ): Promise<void> {
-  return downloadAudioFourLayer(rawTarget, outputTemplate, titleHint);
+  return downloadAudioFourLayer(rawTarget, outputTemplate, titleHint, onStatus);
 }
 
 export async function convertAudioNative(params: {

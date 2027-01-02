@@ -1026,13 +1026,50 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
     }
   }, [settings.concurrency, settings.delayMs, uploadSingleTrack]);
 
+  const pendingMultiLinkPatchesRef = useRef<
+    Map<string, Partial<MultiLinkItem>>
+  >(new Map());
+  const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const flushMultiLinkPatches = useCallback(() => {
+    if (flushTimerRef.current) {
+      clearTimeout(flushTimerRef.current);
+      flushTimerRef.current = null;
+    }
+    const pending = pendingMultiLinkPatchesRef.current;
+    if (pending.size === 0) return;
+    const snapshot = new Map(pending);
+    pending.clear();
+    setMultiLinkItems((prev) =>
+      prev.map((item) => {
+        const patch = snapshot.get(item.id);
+        return patch ? { ...item, ...patch } : item;
+      })
+    );
+  }, []);
+
   const updateMultiLinkItem = useCallback(
-    (id: string, patch: Partial<MultiLinkItem>) => {
-      setMultiLinkItems((prev) =>
-        prev.map((item) => (item.id === id ? { ...item, ...patch } : item))
-      );
+    (id: string, patch: Partial<MultiLinkItem>, immediate = false) => {
+      const existing = pendingMultiLinkPatchesRef.current.get(id) ?? {};
+      pendingMultiLinkPatchesRef.current.set(id, { ...existing, ...patch });
+
+      if (
+        immediate ||
+        patch.status === "done" ||
+        patch.status === "error" ||
+        patch.assetId !== undefined
+      ) {
+        flushMultiLinkPatches();
+        return;
+      }
+
+      if (!flushTimerRef.current) {
+        flushTimerRef.current = setTimeout(() => {
+          flushMultiLinkPatches();
+        }, 320);
+      }
     },
-    []
+    [flushMultiLinkPatches]
   );
 
   const runSingleMultiLinkItem = useCallback(
@@ -1289,132 +1326,145 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
 
         setMultiLinkItems((prev) => [...prev, ...initialPlaceholders]);
 
-        // Fetch real titles in parallel (oEmbed fast path) with strict error isolation
-        const expandedQueue: {
+        // Overlapping 4-Pool Pipeline:
+        // Pool 1 (Metadata, concurrency 10) -> immediately feeds Pool 2 (Download, concurrency 4)
+        // Server enforces Pool 3 (FFmpeg, concurrency 2) and Pool 4 (Roblox Upload, concurrency 3)
+        type ReadyEntry = {
           item: MultiLinkItem;
           downloadTarget: string;
           hasMetadata: boolean;
-        }[] = [];
+        };
 
-        await Promise.allSettled(
-          initialPlaceholders.map(async (placeholder) => {
-            try {
-              const metaRes = await fetchWithTimeout(
-                "/api/extract/metadata",
-                {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ url: placeholder.url }),
-                },
-                20000
-              );
-              const metaData = await parseJsonResponseSafe<{
-                items?: {
-                  url: string;
-                  title: string;
-                  duration: number | null;
-                  platform: MultiLinkItem["platform"];
-                  downloadTarget: string;
-                }[];
-                error?: string;
-              }>(metaRes);
+        const readyQueue: ReadyEntry[] = [];
+        let metadataDone = false;
+        const waiters: (() => void)[] = [];
 
-              if (
-                !metaRes.ok ||
-                !metaData.items ||
-                metaData.items.length === 0
-              ) {
-                throw new Error(metaData.error || "Gagal mengambil metadata.");
-              }
+        const notifyWorkers = () => {
+          while (waiters.length > 0) {
+            const wake = waiters.shift();
+            wake?.();
+          }
+        };
 
-              const first = metaData.items[0];
-              const firstItem: MultiLinkItem = {
-                ...placeholder,
-                url: first.url,
-                platform: first.platform,
-                title: first.title,
-                duration: first.duration,
-                status: "pending",
-                progress: 15,
-              };
-              updateMultiLinkItem(placeholder.id, firstItem);
-              expandedQueue.push({
-                item: firstItem,
-                downloadTarget: first.downloadTarget,
-                hasMetadata: true,
-              });
+        const enqueueReady = (entry: ReadyEntry) => {
+          readyQueue.push(entry);
+          notifyWorkers();
+        };
 
-              if (metaData.items.length > 1) {
-                const extraItems: MultiLinkItem[] = metaData.items
-                  .slice(1)
-                  .map((entry, idx) => {
-                    const extra: MultiLinkItem = {
-                      id: `${placeholder.id}_pl_${idx}`,
-                      url: entry.url,
-                      platform: entry.platform,
-                      title: entry.title,
-                      duration: entry.duration,
-                      status: "pending",
-                      progress: 15,
-                      error: null,
-                      appliedSpeed: config.speed,
-                      appliedPlaybackSpeed: playback,
-                      appliedFormat: config.format,
-                      appliedBitrate: config.bitrate,
-                      assetId: null,
-                      outputUrl: null,
-                      outputFileName: null,
-                    };
-                    expandedQueue.push({
-                      item: extra,
-                      downloadTarget: entry.downloadTarget,
-                      hasMetadata: true,
-                    });
-                    return extra;
-                  });
-                setMultiLinkItems((prev) => [...prev, ...extraItems]);
-              }
-            } catch (err) {
-              const message =
-                err instanceof Error ? err.message : "Gagal mengambil judul.";
-              updateMultiLinkItem(placeholder.id, {
-                status: "error",
-                progress: 0,
-                error: message,
-              });
-            }
-          })
-        );
-
-        // Controlled Worker Queue: max 2 parallel download/FFmpeg workers with 900ms adaptive delay
-        let cursor = 0;
-        const workerCount = Math.min(
-          2,
-          Math.max(1, settings.concurrency),
-          Math.max(1, expandedQueue.length)
-        );
-
-        const workers = Array.from({ length: workerCount }, async () => {
-          while (cursor < expandedQueue.length) {
-            const entry = expandedQueue[cursor];
-            cursor += 1;
-            const latest =
-              multiLinkRef.current.find((m) => m.id === entry.item.id) ??
-              entry.item;
-            await runSingleMultiLinkItem(
-              latest,
-              entry.downloadTarget,
-              entry.hasMetadata
-            ).catch(() => {
-              // Error already recorded on the individual item
+        const takeNextReady = async (): Promise<ReadyEntry | null> => {
+          while (readyQueue.length === 0) {
+            if (metadataDone) return null;
+            await new Promise<void>((resolve) => {
+              waiters.push(resolve);
             });
-            if (cursor < expandedQueue.length) {
-              await new Promise((r) => setTimeout(r, 900));
+          }
+          return readyQueue.shift() ?? null;
+        };
+
+        // Pool 1: Metadata (concurrency 10)
+        let metaCursor = 0;
+        const metaConcurrency = Math.min(10, initialPlaceholders.length);
+        const metadataWorkers = Array.from(
+          { length: metaConcurrency },
+          async () => {
+            while (metaCursor < initialPlaceholders.length) {
+              const idx = metaCursor;
+              metaCursor += 1;
+              const placeholder = initialPlaceholders[idx];
+
+              try {
+                const metaRes = await fetchWithTimeout(
+                  "/api/extract/metadata",
+                  {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ url: placeholder.url }),
+                  },
+                  12000
+                );
+                const metaData = await parseJsonResponseSafe<{
+                  items?: {
+                    url: string;
+                    title: string;
+                    duration: number | null;
+                    platform: MultiLinkItem["platform"];
+                    downloadTarget: string;
+                  }[];
+                  error?: string;
+                }>(metaRes);
+
+                if (
+                  !metaRes.ok ||
+                  !metaData.items ||
+                  metaData.items.length === 0
+                ) {
+                  throw new Error(metaData.error || "Metadata fallback");
+                }
+
+                const first = metaData.items[0];
+                const firstItem: MultiLinkItem = {
+                  ...placeholder,
+                  url: first.url,
+                  platform: first.platform,
+                  title: first.title,
+                  duration: first.duration,
+                  status: "pending",
+                  progress: 15,
+                };
+                updateMultiLinkItem(placeholder.id, firstItem);
+                enqueueReady({
+                  item: firstItem,
+                  downloadTarget: first.downloadTarget,
+                  hasMetadata: true,
+                });
+              } catch {
+                // Self-healing: pass directly to Pool 2 so backend retries metadata + 4-layer download
+                updateMultiLinkItem(placeholder.id, {
+                  status: "pending",
+                  progress: 12,
+                  rateLimitNotice: "Mengoptimalkan jalur...",
+                });
+                enqueueReady({
+                  item: placeholder,
+                  downloadTarget: placeholder.url,
+                  hasMetadata: false,
+                });
+              }
             }
           }
-        });
+        );
 
-        await Promise.allSettled(workers);
+        const metadataAllPromise = Promise.allSettled(metadataWorkers).then(
+          () => {
+            metadataDone = true;
+            notifyWorkers();
+          }
+        );
+
+        // Pool 2: Download + Streaming Process (concurrency 4)
+        const downloadConcurrency = Math.min(4, initialPlaceholders.length);
+        const downloadWorkers = Array.from(
+          { length: downloadConcurrency },
+          async () => {
+            while (true) {
+              const entry = await takeNextReady();
+              if (!entry) break;
+              const latest =
+                multiLinkRef.current.find((m) => m.id === entry.item.id) ??
+                entry.item;
+              await runSingleMultiLinkItem(
+                latest,
+                entry.downloadTarget,
+                entry.hasMetadata
+              ).catch(() => {
+                // Error already isolated on the individual item
+              });
+            }
+          }
+        );
+
+        await Promise.all([metadataAllPromise, Promise.allSettled(downloadWorkers)]);
+        flushMultiLinkPatches();
       } finally {
         setMultiLinkElapsed((performance.now() - startedAt) / 1000);
         setIsMultiLinkRunning(false);
@@ -1424,6 +1474,7 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
       config.bitrate,
       config.format,
       config.speed,
+      flushMultiLinkPatches,
       runSingleMultiLinkItem,
       updateMultiLinkItem,
     ]

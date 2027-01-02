@@ -20,8 +20,36 @@ export const maxDuration = 120;
 
 const ROBLOX_ASSETS_URL = "https://apis.roblox.com/assets/v1/assets";
 const ROBLOX_OPERATIONS_BASE = "https://apis.roblox.com/assets/v1/operations";
-const BACKOFF_MS = [1500, 3000, 5000];
+const BACKOFF_MS = [1000, 2000];
 const MAX_POLL_MS = 30000;
+
+class AsyncSemaphore {
+  private active = 0;
+  private queue: (() => void)[] = [];
+
+  constructor(private readonly maxConcurrency: number) {}
+
+  async run<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.active >= this.maxConcurrency) {
+      await new Promise<void>((resolve) => {
+        this.queue.push(resolve);
+      });
+    }
+    this.active += 1;
+    try {
+      return await fn();
+    } finally {
+      this.active -= 1;
+      const next = this.queue.shift();
+      if (next) next();
+    }
+  }
+}
+
+// Pool 3: FFmpeg conversion concurrency (2)
+const ffmpegSemaphore = new AsyncSemaphore(2);
+// Pool 4: Roblox Open Cloud upload concurrency (3)
+const robloxUploadSemaphore = new AsyncSemaphore(3);
 
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
@@ -126,7 +154,19 @@ export async function POST(req: NextRequest) {
 
         fs.mkdirSync(tempDir, { recursive: true });
         const rawTemplate = path.join(tempDir, "raw.%(ext)s");
-        await downloadAudioWithRetry(downloadTarget, rawTemplate, resolvedTitle);
+        await downloadAudioWithRetry(
+          downloadTarget,
+          rawTemplate,
+          resolvedTitle,
+          (notice) => {
+            send({
+              status: "downloading",
+              title: resolvedTitle,
+              rateLimitNotice: notice,
+              progress: 42,
+            });
+          }
+        );
 
         const downloadedFiles = fs.readdirSync(tempDir);
         if (downloadedFiles.length === 0) {
@@ -134,23 +174,26 @@ export async function POST(req: NextRequest) {
         }
         const inputPath = path.join(tempDir, downloadedFiles[0]);
 
-        // 3. Native Multi-threaded FFmpeg Conversion
+        // 3. Native Multi-threaded FFmpeg Conversion (Pool 3: max 2 concurrent)
         send({
           status: "converting",
           title: resolvedTitle,
+          rateLimitNotice: null,
           progress: 58,
         });
 
         const outExt = format === "OGG" ? "ogg" : "mp3";
         const outputPath = path.join(tempDir, `converted.${outExt}`);
-        await convertAudioNative({
-          inputPath,
-          outputPath,
-          speed,
-          format,
-          bitrate,
-          pitchMode,
-        });
+        await ffmpegSemaphore.run(() =>
+          convertAudioNative({
+            inputPath,
+            outputPath,
+            speed,
+            format,
+            bitrate,
+            pitchMode,
+          })
+        );
 
         // Remove raw input file immediately to free tmp disk space
         try {
@@ -204,91 +247,124 @@ export async function POST(req: NextRequest) {
           creationContext: { creator },
         });
 
-        let operationId: string | null = null;
         let lastUploadErr = "Upload gagal.";
 
-        for (let attempt = 1; attempt <= 3; attempt++) {
-          const form = new FormData();
-          form.append("request", requestJson);
-          form.append(
-            "fileContent",
-            new Blob([new Uint8Array(outputBuffer)], { type: mimeType }),
-            `audio.${outExt}`
-          );
+        const uploadOutcome = await robloxUploadSemaphore.run<{
+          immediateAssetId: string | null;
+          operationId: string | null;
+        }>(async () => {
+          for (let attempt = 1; attempt <= 3; attempt++) {
+            try {
+              const form = new FormData();
+              form.append("request", requestJson);
+              form.append(
+                "fileContent",
+                new Blob([new Uint8Array(outputBuffer)], { type: mimeType }),
+                `audio.${outExt}`
+              );
 
-          const uploadRes = await fetch(ROBLOX_ASSETS_URL, {
-            method: "POST",
-            headers: { "x-api-key": apiKey },
-            body: form,
-          });
+              const uploadRes = await fetch(ROBLOX_ASSETS_URL, {
+                method: "POST",
+                headers: { "x-api-key": apiKey },
+                body: form,
+              });
 
-          const uploadText = await uploadRes.text();
-          let uploadJson: {
-            path?: string;
-            operationId?: string;
-            message?: string;
-            error?: string;
-            response?: { assetId?: string };
-          } = {};
-          try {
-            uploadJson = uploadText ? JSON.parse(uploadText) : {};
-          } catch {
-            uploadJson = { message: uploadText };
-          }
+              const uploadText = await uploadRes.text();
+              let uploadJson: {
+                path?: string;
+                operationId?: string;
+                message?: string;
+                error?: string;
+                response?: { assetId?: string };
+              } = {};
+              try {
+                uploadJson = uploadText ? JSON.parse(uploadText) : {};
+              } catch {
+                uploadJson = { message: uploadText };
+              }
 
-          if (!uploadRes.ok) {
-            const detail =
-              uploadJson.message || uploadJson.error || uploadText;
-            lastUploadErr = `${uploadRes.status} Error: ${detail}`;
+              if (!uploadRes.ok) {
+                const detail =
+                  uploadJson.message || uploadJson.error || uploadText;
+                lastUploadErr = `${uploadRes.status} Error: ${detail}`;
 
-            if (
-              (uploadRes.status === 429 || uploadRes.status >= 500) &&
-              attempt < 3
-            ) {
-              const retryAfter = uploadRes.headers.get("retry-after");
-              const headerMs =
-                retryAfter && Number.isFinite(Number(retryAfter))
-                  ? Math.round(Number(retryAfter) * 1000)
-                  : undefined;
-              const backoffMs = headerMs ?? BACKOFF_MS[attempt - 1] ?? 3000;
-              if (uploadRes.status === 429) {
+                if (
+                  (uploadRes.status === 429 || uploadRes.status >= 500) &&
+                  attempt < 3
+                ) {
+                  const retryAfter = uploadRes.headers.get("retry-after");
+                  const headerMs =
+                    retryAfter && Number.isFinite(Number(retryAfter))
+                      ? Math.round(Number(retryAfter) * 1000)
+                      : undefined;
+                  const backoffMs = headerMs ?? BACKOFF_MS[attempt - 1] ?? 2000;
+                  send({
+                    status: "uploading",
+                    rateLimitNotice:
+                      uploadRes.status === 429
+                        ? `Rate-limited, retrying in ${(backoffMs / 1000).toFixed(1)}s...`
+                        : `Mencoba upload ulang (${attempt}/3)...`,
+                    progress: 80,
+                  });
+                  await sleep(backoffMs);
+                  continue;
+                }
+                throw new Error(lastUploadErr);
+              }
+
+              if (uploadJson.response?.assetId) {
+                return {
+                  immediateAssetId: uploadJson.response.assetId,
+                  operationId: null,
+                };
+              }
+
+              const opId = uploadJson.path ?? uploadJson.operationId ?? null;
+              if (!opId) {
+                throw new Error("Roblox tidak mengembalikan operationId.");
+              }
+              return { immediateAssetId: null, operationId: opId };
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : "Upload gagal.";
+              lastUploadErr = msg;
+              const isNonRetryable =
+                msg.includes("400") ||
+                msg.includes("401") ||
+                msg.includes("403");
+              if (!isNonRetryable && attempt < 3) {
+                const backoffMs = BACKOFF_MS[attempt - 1] ?? 2000;
                 send({
                   status: "uploading",
-                  rateLimitNotice: `Rate-limited, retrying in ${(backoffMs / 1000).toFixed(1)}s...`,
+                  rateLimitNotice: `Koneksi upload diulang dalam ${(backoffMs / 1000).toFixed(0)}s...`,
                   progress: 80,
                 });
+                await sleep(backoffMs);
+                continue;
               }
-              await sleep(backoffMs);
-              continue;
+              throw err;
             }
-            throw new Error(lastUploadErr);
           }
+          return { immediateAssetId: null, operationId: null };
+        });
 
-          if (uploadJson.response?.assetId) {
-            send({
-              status: "done",
-              title: resolvedTitle,
-              duration: resolvedDuration,
-              assetId: uploadJson.response.assetId,
-              progress: 100,
-            });
-            controller.close();
-            return;
-          }
-
-          operationId = uploadJson.path ?? uploadJson.operationId ?? null;
-          if (!operationId) {
-            throw new Error("Roblox tidak mengembalikan operationId.");
-          }
-          break;
+        if (uploadOutcome.immediateAssetId) {
+          send({
+            status: "done",
+            title: resolvedTitle,
+            duration: resolvedDuration,
+            assetId: uploadOutcome.immediateAssetId,
+            progress: 100,
+          });
+          controller.close();
+          return;
         }
 
-        if (!operationId) {
+        if (!uploadOutcome.operationId) {
           throw new Error(lastUploadErr);
         }
 
         // 5. Fast Graduated Polling (400ms -> 700ms -> 1000ms)
-        const cleanOpId = operationId.replace(/^operations\//, "");
+        const cleanOpId = uploadOutcome.operationId.replace(/^operations\//, "");
         const pollStartedAt = performance.now();
         let pollAttempt = 0;
 

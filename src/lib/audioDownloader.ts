@@ -95,7 +95,7 @@ function clearDirectoryFiles(dir: string): void {
 async function fetchJsonWithTimeout<T>(
   url: string,
   init: RequestInit,
-  timeoutMs = 6000
+  timeoutMs = 5000
 ): Promise<T | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -529,7 +529,8 @@ async function tryLayer4SoundCloudSearch(
 export async function downloadAudioFourLayer(
   rawTarget: string,
   outputTemplate: string,
-  titleHint?: string
+  titleHint?: string,
+  onStatus?: (notice: string) => void
 ): Promise<void> {
   const outputDir = path.dirname(outputTemplate);
   fs.mkdirSync(outputDir, { recursive: true });
@@ -547,14 +548,17 @@ export async function downloadAudioFourLayer(
 
   // Layers 2-4 apply to YouTube URLs
   if (videoId) {
+    onStatus?.("Mengoptimalkan jalur...");
     if (await tryLayer2PipedInvidious(videoId, outputDir, errors)) {
       return;
     }
 
+    onStatus?.("Mencoba sumber alternatif...");
     if (await tryLayer3Cobalt(target, outputDir, errors)) {
       return;
     }
 
+    onStatus?.("Mencari sumber audio cadangan...");
     if (
       await tryLayer4SoundCloudSearch(
         target,
