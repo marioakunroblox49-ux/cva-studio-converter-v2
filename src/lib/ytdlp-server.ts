@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import { detectPlatform, normalizeMediaUrl } from "./platform-utils";
+import { downloadAudioFourLayer } from "./audioDownloader";
 import type { PlatformCode } from "@/types/audio";
 
 const execFileAsync = promisify(execFile);
@@ -351,7 +352,7 @@ interface YtDlpJsonEntry {
 function formatFriendlyYtDlpError(rawMsg: string): string {
   const lower = rawMsg.toLowerCase();
   if (lower.includes("sign in to confirm") || lower.includes("not a bot")) {
-    return "YouTube meminta verifikasi bot pada IP server. Tambahkan cookies.txt di server atau klik Retry.";
+    return "Gagal mengunduh audio dari sumber saat ini. Silakan coba Retry.";
   }
   if (lower.includes("private video") || lower.includes("unavailable")) {
     return "Video bersifat private atau tidak tersedia.";
@@ -457,79 +458,10 @@ export async function extractUrlMetadata(
 
 export async function downloadAudioWithRetry(
   rawTarget: string,
-  outputTemplate: string
+  outputTemplate: string,
+  titleHint?: string
 ): Promise<void> {
-  const target = rawTarget.startsWith("ytsearch")
-    ? rawTarget
-    : normalizeMediaUrl(rawTarget);
-
-  const backoffSchedule = [2000, 4000, 6000];
-
-  // Attempt 1: Default client + cookies.txt (if present) + bestaudio[ext=m4a/webm]
-  // Attempt 2: tv,web + browser UA + bestaudio[ext=m4a/webm]
-  // Attempt 3: android + browser UA + bestaudio
-  const strategies: string[][] = [
-    [
-      "-f",
-      "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio",
-      "--concurrent-fragments",
-      "4",
-      "--buffer-size",
-      "16K",
-      "--no-part",
-      "--no-mtime",
-    ],
-    [
-      "-f",
-      "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio",
-      "--concurrent-fragments",
-      "4",
-      "--buffer-size",
-      "16K",
-      "--no-part",
-      "--no-mtime",
-      "--extractor-args",
-      "youtube:player_client=tv,web",
-      "--user-agent",
-      BROWSER_USER_AGENT,
-    ],
-    [
-      "-f",
-      "bestaudio",
-      "--concurrent-fragments",
-      "4",
-      "--buffer-size",
-      "16K",
-      "--no-part",
-      "--no-mtime",
-      "--extractor-args",
-      "youtube:player_client=android",
-      "--user-agent",
-      BROWSER_USER_AGENT,
-    ],
-  ];
-
-  let lastError: Error | null = null;
-
-  for (let i = 0; i < strategies.length; i++) {
-    try {
-      await runYtDlp(
-        [...strategies[i], "-o", outputTemplate, target],
-        105000
-      );
-      return;
-    } catch (err) {
-      lastError =
-        err instanceof Error ? err : new Error("Download audio gagal.");
-      if (i < strategies.length - 1) {
-        await sleep(backoffSchedule[i] ?? 4000);
-      }
-    }
-  }
-
-  throw new Error(
-    formatFriendlyYtDlpError(lastError?.message || "Download audio gagal.")
-  );
+  return downloadAudioFourLayer(rawTarget, outputTemplate, titleHint);
 }
 
 export async function convertAudioNative(params: {

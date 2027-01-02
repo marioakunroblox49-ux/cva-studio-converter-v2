@@ -126,7 +126,7 @@ export async function POST(req: NextRequest) {
 
         fs.mkdirSync(tempDir, { recursive: true });
         const rawTemplate = path.join(tempDir, "raw.%(ext)s");
-        await downloadAudioWithRetry(downloadTarget, rawTemplate);
+        await downloadAudioWithRetry(downloadTarget, rawTemplate, resolvedTitle);
 
         const downloadedFiles = fs.readdirSync(tempDir);
         if (downloadedFiles.length === 0) {
