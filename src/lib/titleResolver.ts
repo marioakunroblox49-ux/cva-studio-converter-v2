@@ -14,6 +14,8 @@ const TITLE_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
 const METHOD_TIMEOUT_MS = 3000; // strict 3s per method
 const BROWSER_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const CRAWLER_USER_AGENT =
+  "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)";
 
 const titleCache = new Map<string, { title: string; expiresAt: number }>();
 
@@ -56,6 +58,7 @@ function sanitizeResolvedTitle(raw: string | null | undefined): string | null {
     lower === "youtube" ||
     lower === "- youtube" ||
     lower === "spotify" ||
+    /^spotify\s*[-–—]\s*web\s*player$/i.test(decoded) ||
     lower === "instagram" ||
     lower === "login • instagram" ||
     lower === "tiktok" ||
@@ -70,14 +73,15 @@ function sanitizeResolvedTitle(raw: string | null | undefined): string | null {
 
 async function fetchTextWithTimeout(
   targetUrl: string,
-  timeoutMs = METHOD_TIMEOUT_MS
+  timeoutMs = METHOD_TIMEOUT_MS,
+  useCrawlerUa = false
 ): Promise<string | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(targetUrl, {
       headers: {
-        "User-Agent": BROWSER_USER_AGENT,
+        "User-Agent": useCrawlerUa ? CRAWLER_USER_AGENT : BROWSER_USER_AGENT,
         Accept:
           "text/html,application/json,application/xhtml+xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7",
@@ -210,18 +214,31 @@ async function resolveYouTubeTitle(url: string): Promise<string | null> {
 }
 
 async function resolveSpotifyTitle(url: string): Promise<string | null> {
-  // 1. Spotify oEmbed + HTML enrichment if artist available
-  const oembed = await fetchOEmbedJson(
+  // 1. Spotify oEmbed (fast official endpoint)
+  const oembedPromise = fetchOEmbedJson(
     `https://open.spotify.com/oembed?url=${encodeURIComponent(url)}`
   );
+  // 2. Crawler OG meta fetch in parallel for artist + title ("Artist - Title")
+  const htmlPromise = fetchTextWithTimeout(url, METHOD_TIMEOUT_MS, true);
+
+  const [oembed, html] = await Promise.all([oembedPromise, htmlPromise]);
   const oembedTitle = sanitizeResolvedTitle(oembed?.title);
 
-  // 2. Scrape <meta property="og:title"> + og:description (artist - title)
-  const html = await fetchTextWithTimeout(url);
   if (html) {
-    const ogTitle = sanitizeResolvedTitle(extractMetaContent(html, "og:title"));
+    const ogTitle =
+      sanitizeResolvedTitle(extractMetaContent(html, "og:title")) ||
+      oembedTitle;
+    const musician = sanitizeResolvedTitle(
+      extractMetaContent(html, "music:musician_description")
+    );
     const ogDesc = extractMetaContent(html, "og:description");
-    // Spotify og:description often looks like: "Artist · Song · 2024" or "Listen to X on Spotify. Artist · Song · 2024."
+
+    if (ogTitle && musician) {
+      return ogTitle.toLowerCase().includes(musician.toLowerCase())
+        ? ogTitle
+        : `${musician} - ${ogTitle}`;
+    }
+
     if (ogTitle && ogDesc) {
       const cleanedDesc = ogDesc.replace(/^Listen to .+ on Spotify\.\s*/i, "");
       const artistCandidate = cleanedDesc.split("·")[0]?.trim();
@@ -234,13 +251,8 @@ async function resolveSpotifyTitle(url: string): Promise<string | null> {
         return `${artistCandidate} - ${ogTitle}`;
       }
     }
-    if (ogTitle) return ogTitle;
 
-    const rawTag = extractHtmlTitleTag(html)
-      ?.replace(/\s*\|\s*Spotify.*$/i, "")
-      .replace(/\s*-\s*song(?:\s+and\s+lyrics)?\s+by\s+/i, " - ");
-    const validTag = sanitizeResolvedTitle(rawTag);
-    if (validTag) return validTag;
+    if (ogTitle) return ogTitle;
   }
 
   return oembedTitle;
@@ -283,7 +295,7 @@ async function resolveTikTokTitle(url: string): Promise<string | null> {
   }
 
   // 2. HTML og:title / og:description
-  const html = await fetchTextWithTimeout(url);
+  const html = await fetchTextWithTimeout(url, METHOD_TIMEOUT_MS, true);
   if (html) {
     const ogDesc = sanitizeResolvedTitle(
       extractMetaContent(html, "og:description")
@@ -326,8 +338,10 @@ function cleanInstagramMetaText(raw: string | null): string | null {
 }
 
 async function resolveInstagramTitle(url: string): Promise<string | null> {
-  // 1. Scrape <meta property="og:title"> / <meta property="og:description">
-  const html = await fetchTextWithTimeout(url);
+  // 1. Scrape <meta property="og:title"> / <meta property="og:description"> with crawler UA
+  const html =
+    (await fetchTextWithTimeout(url, METHOD_TIMEOUT_MS, true)) ||
+    (await fetchTextWithTimeout(url, METHOD_TIMEOUT_MS, false));
   if (html) {
     const fromOgTitle = cleanInstagramMetaText(
       extractMetaContent(html, "og:title")
@@ -348,7 +362,9 @@ async function resolveInstagramTitle(url: string): Promise<string | null> {
 }
 
 async function resolveGenericTitle(url: string): Promise<string | null> {
-  const html = await fetchTextWithTimeout(url);
+  const html =
+    (await fetchTextWithTimeout(url, METHOD_TIMEOUT_MS, true)) ||
+    (await fetchTextWithTimeout(url, METHOD_TIMEOUT_MS, false));
   if (html) {
     const ogTitle = sanitizeResolvedTitle(extractMetaContent(html, "og:title"));
     if (ogTitle) return ogTitle;
