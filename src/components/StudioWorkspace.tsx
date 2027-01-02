@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Activity, Eye, ExternalLink } from "lucide-react";
 import type {
   ActiveTab,
   AudioTrackItem,
@@ -127,6 +128,10 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
   const [historyExportOverride, setHistoryExportOverride] = useState<
     AudioTrackItem[] | null
   >(null);
+  const [liveStats, setLiveStats] = useState<{
+    activeUsers: number;
+    totalVisits: number;
+  }>({ activeUsers: 1, totalVisits: 1 });
 
   const tracksRef = useRef<AudioTrackItem[]>(tracks);
   tracksRef.current = tracks;
@@ -252,6 +257,54 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
 
   const discordUserRef = useRef<CvaDiscordProfile | null>(discordUser);
   discordUserRef.current = discordUser;
+
+  // Real-time stats & visit heartbeat
+  useEffect(() => {
+    let sessionId = "";
+    let isNewVisit = false;
+    try {
+      const existing = sessionStorage.getItem("cva_visit_sid");
+      if (existing) {
+        sessionId = existing;
+      } else {
+        sessionId = `sid_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        sessionStorage.setItem("cva_visit_sid", sessionId);
+        isNewVisit = true;
+      }
+    } catch {
+      sessionId = `sid_${Date.now()}`;
+      isNewVisit = true;
+    }
+
+    const sendPing = (newVisitFlag: boolean) => {
+      fetch("/api/stats", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sessionId,
+          isNewVisit: newVisitFlag,
+          username: discordUserRef.current?.username,
+        }),
+      })
+        .then((res) => res.json())
+        .then((data: { activeUsers?: number; totalVisits?: number }) => {
+          if (
+            typeof data.activeUsers === "number" &&
+            typeof data.totalVisits === "number"
+          ) {
+            setLiveStats({
+              activeUsers: data.activeUsers,
+              totalVisits: data.totalVisits,
+            });
+          }
+        })
+        .catch(() => {});
+    };
+
+    sendPing(isNewVisit);
+    const interval = setInterval(() => sendPing(false), 30000);
+    return () => clearInterval(interval);
+  }, []);
 
   const appendHistoryItem = useCallback(
     (entry: Omit<UploadHistoryItem, "id" | "uploadedAt" | "moderationStatus">) => {
@@ -1601,6 +1654,57 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
 
         {activeTab === "guide" && <GuidePanel />}
       </main>
+
+      <footer className="mx-auto mt-8 max-w-7xl px-4 sm:px-6">
+        <div className="liquid-glass flex flex-wrap items-center justify-between gap-4 rounded-2xl px-5 py-3.5 text-xs">
+          <div className="tabular-nums flex flex-wrap items-center gap-4 text-[#8E8E93]">
+            <span className="inline-flex items-center gap-2">
+              <span className="h-2 w-2 rounded-full bg-emerald-400/90" />
+              <Activity className="h-3.5 w-3.5 text-[#F5F5F7] stroke-[1.75]" />
+              <span>
+                {locale === "id" ? "User Aktif" : "Active Users"}:{" "}
+                <strong className="font-semibold text-[#F5F5F7]">
+                  {liveStats.activeUsers}
+                </strong>
+              </span>
+            </span>
+
+            <span className="text-white/15">|</span>
+
+            <span className="inline-flex items-center gap-2">
+              <Eye className="h-3.5 w-3.5 text-[#F5F5F7] stroke-[1.75]" />
+              <span>
+                {locale === "id" ? "Total Kunjungan" : "Total Visits"}:{" "}
+                <strong className="font-semibold text-[#F5F5F7]">
+                  {liveStats.totalVisits}
+                </strong>
+              </span>
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <a
+              href="https://discord.gg/Pgg4h5NsN"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-white/12 bg-white/[0.04] px-3 py-1.5 text-[11px] font-medium text-[#F5F5F7] transition-colors hover:border-white/30 hover:bg-white/[0.08]"
+            >
+              <ExternalLink className="h-3 w-3 stroke-[1.75]" />
+              <span>Discord</span>
+            </a>
+
+            <a
+              href="https://www.tiktok.com/@cvastudio21?_r=1&_t=ZS-9Cjc4RcSGi0"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-white/12 bg-white/[0.04] px-3 py-1.5 text-[11px] font-medium text-[#F5F5F7] transition-colors hover:border-white/30 hover:bg-white/[0.08]"
+            >
+              <ExternalLink className="h-3 w-3 stroke-[1.75]" />
+              <span>TikTok</span>
+            </a>
+          </div>
+        </div>
+      </footer>
     </div>
   );
 }

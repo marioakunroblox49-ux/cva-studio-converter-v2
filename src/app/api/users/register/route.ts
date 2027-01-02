@@ -25,7 +25,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const username = `@${rawUsername}`;
+    const username = `@${rawUsername.replace(/\s+/g, "")}`;
 
     if (body.isEdit && body.userId) {
       const updated = upsertUser({
@@ -36,7 +36,10 @@ export async function POST(req: NextRequest) {
         joinedAt: new Date().toISOString(),
         mode: "manual",
       });
-      return NextResponse.json({ ok: true, user: updated });
+      if (!updated.ok) {
+        return NextResponse.json({ error: updated.error }, { status: 409 });
+      }
+      return NextResponse.json({ ok: true, user: updated.user });
     }
 
     if (password.length < 6) {
