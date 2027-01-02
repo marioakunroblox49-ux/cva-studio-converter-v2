@@ -1107,7 +1107,7 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
               ownerId,
             }),
           },
-          180000
+          120000
         );
 
         if (!res.ok || !res.body) {
@@ -1386,9 +1386,10 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
           })
         );
 
-        // Parallel Worker Pool with error isolation
+        // Controlled Worker Queue: max 2 parallel download/FFmpeg workers with 900ms adaptive delay
         let cursor = 0;
         const workerCount = Math.min(
+          2,
           Math.max(1, settings.concurrency),
           Math.max(1, expandedQueue.length)
         );
@@ -1407,6 +1408,9 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
             ).catch(() => {
               // Error already recorded on the individual item
             });
+            if (cursor < expandedQueue.length) {
+              await new Promise((r) => setTimeout(r, 900));
+            }
           }
         });
 
@@ -1440,6 +1444,36 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
     },
     [runSingleMultiLinkItem]
   );
+
+  const handleRetryFailedMultiLink = useCallback(async () => {
+    const failedItems = multiLinkRef.current.filter(
+      (m) => m.status === "error"
+    );
+    if (failedItems.length === 0) return;
+
+    const startedAt = performance.now();
+    setIsMultiLinkRunning(true);
+    try {
+      let cursor = 0;
+      const workerCount = Math.min(2, failedItems.length);
+      const workers = Array.from({ length: workerCount }, async () => {
+        while (cursor < failedItems.length) {
+          const current = failedItems[cursor];
+          cursor += 1;
+          await runSingleMultiLinkItem(current, current.url, false).catch(
+            () => {}
+          );
+          if (cursor < failedItems.length) {
+            await new Promise((r) => setTimeout(r, 900));
+          }
+        }
+      });
+      await Promise.allSettled(workers);
+    } finally {
+      setMultiLinkElapsed((performance.now() - startedAt) / 1000);
+      setIsMultiLinkRunning(false);
+    }
+  }, [runSingleMultiLinkItem]);
 
   const handleClearMultiLink = useCallback(() => {
     setMultiLinkItems((prev) => {
@@ -1610,6 +1644,7 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
             onToggleAutoUpload={setAutoUploadMultiLink}
             onStartPipeline={handleStartMultiLinkPipeline}
             onRetryItem={handleRetryMultiLink}
+            onRetryFailed={handleRetryFailedMultiLink}
             onCheckModeration={handleCheckModeration}
             onUpdateTitle={(id, title) => updateMultiLinkItem(id, { title })}
             onClearItems={handleClearMultiLink}

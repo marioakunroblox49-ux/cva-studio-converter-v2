@@ -43,6 +43,7 @@ interface MultiLinkAutoPanelProps {
   onToggleAutoUpload: (enabled: boolean) => void;
   onStartPipeline: (urls: string[]) => void;
   onRetryItem: (id: string) => void;
+  onRetryFailed: () => void;
   onCheckModeration: (assetIds: string[]) => void;
   onUpdateTitle: (id: string, title: string) => void;
   onClearItems: () => void;
@@ -243,6 +244,7 @@ export function MultiLinkAutoPanel({
   onToggleAutoUpload,
   onStartPipeline,
   onRetryItem,
+  onRetryFailed,
   onCheckModeration,
   onUpdateTitle,
   onClearItems,
@@ -270,6 +272,11 @@ export function MultiLinkAutoPanel({
 
   const completedUploads = useMemo(
     () => items.filter((i) => i.status === "done" && Boolean(i.assetId)),
+    [items]
+  );
+
+  const failedCount = useMemo(
+    () => items.filter((i) => i.status === "error").length,
     [items]
   );
 
@@ -412,6 +419,20 @@ export function MultiLinkAutoPanel({
           </h3>
 
           <div className="flex flex-wrap items-center gap-2">
+            {failedCount > 0 && (
+              <button
+                type="button"
+                disabled={isRunning}
+                onClick={onRetryFailed}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-red-400/25 bg-red-400/10 px-3.5 py-1.5 text-xs font-medium text-red-200 transition-colors hover:border-red-400/45 hover:bg-red-400/20 disabled:opacity-40"
+              >
+                <RefreshCw className="h-3.5 w-3.5 stroke-[1.75]" />
+                <span>
+                  {dict.multilink.retryFailed} ({failedCount})
+                </span>
+              </button>
+            )}
+
             <button
               type="button"
               disabled={

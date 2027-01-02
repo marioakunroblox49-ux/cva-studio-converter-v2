@@ -182,6 +182,7 @@ export interface Dictionary {
     copyLuauLine: string;
     copied: string;
     retry: string;
+    retryFailed: string;
     summary: {
       headerPrefix: string;
       tracksUnit: string;
@@ -441,6 +442,7 @@ const id: Dictionary = {
     copyLuauLine: "Copy Line Luau",
     copied: "Tersalin",
     retry: "Retry",
+    retryFailed: "Retry Gagal",
     summary: {
       headerPrefix: "Auto-Upload Roblox",
       tracksUnit: "tracks",
@@ -701,6 +703,7 @@ const en: Dictionary = {
     copyLuauLine: "Copy Luau Line",
     copied: "Copied",
     retry: "Retry",
+    retryFailed: "Retry Failed",
     summary: {
       headerPrefix: "Auto-Upload Roblox",
       tracksUnit: "tracks",
