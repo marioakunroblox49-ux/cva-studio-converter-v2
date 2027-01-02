@@ -7,6 +7,14 @@ import {
   downloadAudioWithRetry,
   extractUrlMetadata,
 } from "@/lib/ytdlp-server";
+import { detectPlatform } from "@/lib/platform-utils";
+import { isPlaceholderOrMaskedApiKey } from "@/lib/server-crypto";
+import {
+  addHistoryItem,
+  getDecryptedUserRobloxCredentials,
+  getUserById,
+  resolveRequestUserId,
+} from "@/lib/server-db";
 import { isRawUrlOrEmpty, resolveTrackTitle } from "@/lib/titleResolver";
 import type {
   OutputBitrate,
@@ -85,6 +93,8 @@ interface ProcessAndUploadBody {
   description?: string;
   autoUpload?: boolean;
   apiKey?: string;
+  profileId?: string | null;
+  userId?: string;
   ownerType?: OwnerType;
   ownerId?: string;
 }
@@ -222,16 +232,53 @@ export async function POST(req: NextRequest) {
         }
 
         // 4. Direct Server-Side Upload to Roblox Open Cloud
-        const apiKey = body.apiKey?.trim();
-        const ownerId = body.ownerId?.trim();
+        const sessionUserId = resolveRequestUserId(req, body.userId);
+        const storedCreds = sessionUserId
+          ? getDecryptedUserRobloxCredentials(sessionUserId, body.profileId)
+          : null;
+
+        const apiKey =
+          body.apiKey && !isPlaceholderOrMaskedApiKey(body.apiKey)
+            ? body.apiKey.trim()
+            : (storedCreds?.apiKey ?? "");
+        const ownerId =
+          body.ownerId?.trim() || storedCreds?.ownerId?.trim() || "";
         const ownerType: OwnerType =
-          body.ownerType === "group" ? "group" : "user";
+          (body.ownerType ?? storedCreds?.ownerType) === "group"
+            ? "group"
+            : "user";
 
         if (!apiKey || !ownerId) {
           throw new Error(
             "API Key atau User/Group ID belum diatur di Pengaturan API."
           );
         }
+
+        const recordServerHistory = (finalAssetId: string) => {
+          if (!sessionUserId) return;
+          const userProf = getUserById(sessionUserId);
+          const pbSpeed = (Math.floor((1 / speed) * 10000) / 10000).toFixed(4);
+          const profLabel = storedCreds?.profileLabel || "Default Profile";
+          const tName = storedCreds?.ownerName || profLabel || ownerId;
+          addHistoryItem(sessionUserId, {
+            id: `srv_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+            title: resolvedTitle,
+            assetId: finalAssetId,
+            platform: detectPlatform(url),
+            speed,
+            playbackSpeed: pbSpeed,
+            format: `${format} ${bitrate} kbps`,
+            targetOwner: `${profLabel} (${ownerType === "group" ? "Group" : "User"}: ${ownerId})`,
+            targetType: ownerType,
+            targetId: ownerId,
+            targetName: tName,
+            apiProfileLabel: profLabel,
+            uploadedBy: userProf?.username || "Account Session",
+            uploadedAt: new Date().toISOString(),
+            moderationStatus: "Unknown",
+            moderationReason: null,
+          });
+        };
 
         send({
           status: "uploading",
@@ -356,6 +403,7 @@ export async function POST(req: NextRequest) {
         });
 
         if (uploadOutcome.immediateAssetId) {
+          recordServerHistory(uploadOutcome.immediateAssetId);
           send({
             status: "done",
             title: resolvedTitle,
@@ -435,6 +483,7 @@ export async function POST(req: NextRequest) {
             if (!assetId) {
               throw new Error("Operasi selesai tetapi Asset ID kosong.");
             }
+            recordServerHistory(assetId);
             send({
               status: "done",
               title: resolvedTitle,

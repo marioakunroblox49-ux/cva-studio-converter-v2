@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { resolveEffectiveRobloxApiKey } from "@/lib/server-db";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -8,8 +9,15 @@ const ROBLOX_TEST_OPERATION_URL =
 
 export async function POST(req: NextRequest) {
   try {
-    const body = (await req.json()) as { apiKey?: string };
-    const apiKey = body?.apiKey?.trim();
+    const body = (await req.json()) as {
+      apiKey?: string;
+      profileId?: string;
+    };
+    const apiKey = resolveEffectiveRobloxApiKey(
+      req,
+      body?.apiKey,
+      body?.profileId
+    );
 
     if (!apiKey) {
       return NextResponse.json(

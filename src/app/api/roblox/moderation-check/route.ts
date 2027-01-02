@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { resolveEffectiveRobloxApiKey } from "@/lib/server-db";
 import type { ModerationStatus } from "@/types/audio";
 
 export const runtime = "nodejs";
@@ -122,13 +123,18 @@ async function checkSingleAsset(
 
 export async function POST(req: NextRequest) {
   try {
-    const apiKey = req.headers.get("x-api-key")?.trim();
+    const headerKey = req.headers.get("x-api-key")?.trim();
     const body = (await req.json()) as {
       assetIds?: string[];
       apiKey?: string;
+      profileId?: string;
     };
 
-    const effectiveKey = apiKey || body?.apiKey?.trim();
+    const effectiveKey = resolveEffectiveRobloxApiKey(
+      req,
+      headerKey || body?.apiKey,
+      body?.profileId
+    );
     if (!effectiveKey) {
       return NextResponse.json(
         { error: "401 Unauthorized: API Key wajib diisi untuk cek moderasi." },

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { setSessionCookie } from "@/lib/server-crypto";
 import { registerAccount, upsertUser } from "@/lib/server-db";
 
 export const runtime = "nodejs";
@@ -39,7 +40,11 @@ export async function POST(req: NextRequest) {
       if (!updated.ok) {
         return NextResponse.json({ error: updated.error }, { status: 409 });
       }
-      return NextResponse.json({ ok: true, user: updated.user });
+      const res = NextResponse.json({ ok: true, user: updated.user });
+      if (updated.user.userId) {
+        setSessionCookie(res, updated.user.userId);
+      }
+      return res;
     }
 
     if (password.length < 6) {
@@ -54,7 +59,11 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: result.error }, { status: 409 });
     }
 
-    return NextResponse.json({ ok: true, user: result.user });
+    const res = NextResponse.json({ ok: true, user: result.user });
+    if (result.user.userId) {
+      setSessionCookie(res, result.user.userId);
+    }
+    return res;
   } catch (err) {
     return NextResponse.json(
       {

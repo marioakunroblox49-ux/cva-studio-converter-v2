@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { resolveEffectiveRobloxApiKey } from "@/lib/server-db";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -7,10 +8,13 @@ const ROBLOX_OPERATIONS_BASE = "https://apis.roblox.com/assets/v1/operations";
 
 export async function GET(req: NextRequest) {
   try {
-    const apiKey = req.headers.get("x-api-key")?.trim();
+    const apiKey = resolveEffectiveRobloxApiKey(
+      req,
+      req.headers.get("x-api-key")
+    );
     if (!apiKey) {
       return NextResponse.json(
-        { error: "401 Unauthorized: Header x-api-key wajib diisi." },
+        { error: "401 Unauthorized: API Key belum tersimpan di akun." },
         { status: 401 }
       );
     }

@@ -73,8 +73,16 @@ export function ApiSettingsPanel({
   const [ownerType, setOwnerType] = useState<OwnerType>("user");
   const [ownerId, setOwnerId] = useState("");
   const [showKey, setShowKey] = useState(false);
+  const [replacingKey, setReplacingKey] = useState(false);
   const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
   const [testingId, setTestingId] = useState<string | null>(null);
+
+  const editingProfile = editingId
+    ? (profiles.find((p) => p.id === editingId) ?? null)
+    : null;
+  const editingHasServerKey = Boolean(
+    editingProfile && (editingProfile.hasApiKey || editingProfile.maskedApiKey)
+  );
 
   const resetForm = () => {
     setEditingId(null);
@@ -83,20 +91,25 @@ export function ApiSettingsPanel({
     setOwnerType("user");
     setOwnerId("");
     setShowKey(false);
+    setReplacingKey(false);
   };
 
   const startEdit = (profile: RobloxApiProfile) => {
     setEditingId(profile.id);
     setLabel(profile.label);
-    setApiKey(profile.apiKey);
+    setApiKey("");
     setOwnerType(profile.ownerType);
     setOwnerId(profile.ownerId);
     setShowKey(false);
+    setReplacingKey(false);
   };
 
   const handleFormSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!apiKey.trim() || !ownerId.trim()) return;
+    const canKeepExistingKey = Boolean(
+      editingId && editingHasServerKey && !replacingKey && !apiKey.trim()
+    );
+    if ((!apiKey.trim() && !canKeepExistingKey) || !ownerId.trim()) return;
     const finalLabel =
       label.trim() ||
       (ownerType === "group"
@@ -119,7 +132,10 @@ export function ApiSettingsPanel({
       const res = await fetch("/api/roblox/test", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ apiKey: profile.apiKey }),
+        body: JSON.stringify({
+          profileId: profile.id,
+          apiKey: profile.apiKey || undefined,
+        }),
       });
       const data = (await res.json()) as ConnectionTestResult;
       onProfileTestResult(profile.id, data);
@@ -225,26 +241,34 @@ export function ApiSettingsPanel({
                         <span className="inline-flex items-center gap-1.5">
                           Key:{" "}
                           <span className="text-[#F5F5F7]">
-                            {isRevealed
-                              ? profile.apiKey
-                              : maskApiKey(profile.apiKey)}
+                            {profile.apiKey
+                              ? isRevealed
+                                ? profile.apiKey
+                                : maskApiKey(profile.apiKey)
+                              : profile.maskedApiKey || "••••••••"}
                           </span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setRevealedIds((prev) => ({
-                                ...prev,
-                                [profile.id]: !prev[profile.id],
-                              }))
-                            }
-                            className="text-[#8E8E93] hover:text-[#F5F5F7]"
-                          >
-                            {isRevealed ? (
-                              <EyeOff className="h-3 w-3 stroke-[1.75]" />
-                            ) : (
-                              <Eye className="h-3 w-3 stroke-[1.75]" />
-                            )}
-                          </button>
+                          {profile.apiKey ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setRevealedIds((prev) => ({
+                                  ...prev,
+                                  [profile.id]: !prev[profile.id],
+                                }))
+                              }
+                              className="text-[#8E8E93] hover:text-[#F5F5F7]"
+                            >
+                              {isRevealed ? (
+                                <EyeOff className="h-3 w-3 stroke-[1.75]" />
+                              ) : (
+                                <Eye className="h-3 w-3 stroke-[1.75]" />
+                              )}
+                            </button>
+                          ) : (
+                            <span className="rounded border border-white/10 bg-white/[0.04] px-1.5 py-0.2 font-sans text-[10px] text-[#8E8E93]">
+                              AES-256
+                            </span>
+                          )}
                         </span>
                       </div>
                     </div>
@@ -342,27 +366,48 @@ export function ApiSettingsPanel({
               <label className="block text-xs font-medium text-[#F5F5F7]">
                 {dict.settings.apiKeyLabel}
               </label>
-              <div className="relative mt-1.5">
-                <input
-                  type={showKey ? "text" : "password"}
-                  required
-                  value={apiKey}
-                  onChange={(e) => setApiKey(e.target.value)}
-                  placeholder={dict.settings.apiKeyPlaceholder}
-                  className="w-full rounded-xl border border-white/10 bg-black/40 py-2.5 pl-3.5 pr-10 font-mono text-xs text-[#F5F5F7] placeholder-[#8E8E93]/60 outline-none focus:border-white/30"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowKey((prev) => !prev)}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8E8E93] hover:text-[#F5F5F7]"
-                >
-                  {showKey ? (
-                    <EyeOff className="h-4 w-4 stroke-[1.75]" />
-                  ) : (
-                    <Eye className="h-4 w-4 stroke-[1.75]" />
-                  )}
-                </button>
-              </div>
+              {editingId && editingHasServerKey && !replacingKey ? (
+                <div className="mt-1.5 flex items-center justify-between gap-2 rounded-xl border border-white/15 bg-white/[0.03] px-3.5 py-2.5 text-xs">
+                  <div className="flex items-center gap-2 font-mono text-[#F5F5F7]">
+                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 stroke-[1.75]" />
+                    <span>
+                      {editingProfile?.maskedApiKey || "••••••••"}
+                    </span>
+                    <span className="rounded border border-white/10 bg-white/[0.04] px-1.5 py-0.5 font-sans text-[10px] text-[#8E8E93]">
+                      Tersimpan di Server
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setReplacingKey(true)}
+                    className="rounded-lg border border-white/15 bg-white/[0.05] px-2.5 py-1 text-[11px] font-medium text-[#F5F5F7] transition-colors hover:border-white/30"
+                  >
+                    Ganti API Key
+                  </button>
+                </div>
+              ) : (
+                <div className="relative mt-1.5">
+                  <input
+                    type={showKey ? "text" : "password"}
+                    required={!editingHasServerKey || replacingKey}
+                    value={apiKey}
+                    onChange={(e) => setApiKey(e.target.value)}
+                    placeholder={dict.settings.apiKeyPlaceholder}
+                    className="w-full rounded-xl border border-white/10 bg-black/40 py-2.5 pl-3.5 pr-10 font-mono text-xs text-[#F5F5F7] placeholder-[#8E8E93]/60 outline-none focus:border-white/30"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowKey((prev) => !prev)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8E8E93] hover:text-[#F5F5F7]"
+                  >
+                    {showKey ? (
+                      <EyeOff className="h-4 w-4 stroke-[1.75]" />
+                    ) : (
+                      <Eye className="h-4 w-4 stroke-[1.75]" />
+                    )}
+                  </button>
+                </div>
+              )}
               <p className="mt-1.5 text-[11px] text-[#8E8E93]">
                 {dict.settings.permissionsHint}
               </p>
@@ -424,11 +469,15 @@ export function ApiSettingsPanel({
 
             <button
               type="submit"
-              disabled={!apiKey.trim() || !ownerId.trim()}
+              disabled={
+                (!apiKey.trim() &&
+                  !(editingId && editingHasServerKey && !replacingKey)) ||
+                !ownerId.trim()
+              }
               className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#FFFFFF] px-4 py-2.5 text-xs font-semibold text-[#070709] transition-opacity hover:opacity-90 disabled:opacity-40"
             >
               <CheckCircle2 className="h-4 w-4 stroke-[1.75]" />
-              {dict.settings.saveAndActivate}
+              {editingId ? "Simpan Perubahan" : dict.settings.saveAndActivate}
             </button>
           </form>
         </SpotlightCard>

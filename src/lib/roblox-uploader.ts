@@ -96,6 +96,9 @@ export async function uploadTrackToRoblox({
         method: "POST",
         headers: {
           "x-api-key": settings.apiKey.trim(),
+          ...(settings.activeProfileId
+            ? { "x-profile-id": settings.activeProfileId }
+            : {}),
         },
         body: form,
       });
@@ -192,6 +195,9 @@ export async function uploadTrackToRoblox({
         method: "GET",
         headers: {
           "x-api-key": settings.apiKey.trim(),
+          ...(settings.activeProfileId
+            ? { "x-profile-id": settings.activeProfileId }
+            : {}),
         },
       }
     );

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { getSessionUserId } from "@/lib/server-crypto";
 import {
   addHistoryItem,
   deleteHistoryItem,
@@ -11,7 +12,9 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
-  const userId = req.nextUrl.searchParams.get("userId")?.trim();
+  const sessionUserId = getSessionUserId(req);
+  const queryUserId = req.nextUrl.searchParams.get("userId")?.trim();
+  const userId = sessionUserId || queryUserId;
   if (!userId) {
     return NextResponse.json({ items: [] });
   }
@@ -32,7 +35,7 @@ export async function POST(req: NextRequest) {
       createdAt?: string;
     };
 
-    const userId = body?.userId?.trim();
+    const userId = getSessionUserId(req) || body?.userId?.trim();
     if (!userId) {
       return NextResponse.json(
         { error: "userId wajib diisi." },
@@ -77,7 +80,7 @@ export async function PATCH(req: NextRequest) {
       >;
     };
 
-    const userId = body?.userId?.trim();
+    const userId = getSessionUserId(req) || body?.userId?.trim();
     if (!userId || !body.updates) {
       return NextResponse.json(
         { error: "userId dan updates wajib diisi." },
@@ -99,7 +102,8 @@ export async function PATCH(req: NextRequest) {
 }
 
 export async function DELETE(req: NextRequest) {
-  const userId = req.nextUrl.searchParams.get("userId")?.trim();
+  const userId =
+    getSessionUserId(req) || req.nextUrl.searchParams.get("userId")?.trim();
   const id = req.nextUrl.searchParams.get("id")?.trim();
 
   if (!userId || !id) {

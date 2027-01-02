@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { setSessionCookie } from "@/lib/server-crypto";
 import { loginAccount } from "@/lib/server-db";
 
 export const runtime = "nodejs";
@@ -30,7 +31,11 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: result.error }, { status: 401 });
     }
 
-    return NextResponse.json({ ok: true, user: result.user });
+    const res = NextResponse.json({ ok: true, user: result.user });
+    if (result.user.userId) {
+      setSessionCookie(res, result.user.userId);
+    }
+    return res;
   } catch (err) {
     return NextResponse.json(
       {

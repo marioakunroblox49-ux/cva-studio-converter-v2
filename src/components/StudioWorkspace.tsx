@@ -138,122 +138,238 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
   const multiLinkRef = useRef<MultiLinkItem[]>(multiLinkItems);
   multiLinkRef.current = multiLinkItems;
 
-  // Load saved Roblox settings, Upload History, and Discord profile
+  const applyServerSettingsPayload = useCallback(
+    (data: {
+      profiles?: RobloxApiProfile[];
+      activeProfileId?: string | null;
+      concurrency?: 1 | 2 | 3 | 4 | 5;
+      delayMs?: number;
+    }) => {
+      if (Array.isArray(data.profiles)) {
+        setApiProfiles(data.profiles);
+        const validActive =
+          data.profiles.find((p) => p.id === data.activeProfileId)?.id ??
+          data.profiles[0]?.id ??
+          null;
+        setActiveProfileId(validActive);
+      }
+      if (
+        data.concurrency === 1 ||
+        data.concurrency === 2 ||
+        data.concurrency === 3 ||
+        data.concurrency === 4 ||
+        data.concurrency === 5
+      ) {
+        setConcurrencyConfig((prev) => ({
+          concurrency: data.concurrency!,
+          delayMs:
+            typeof data.delayMs === "number" ? data.delayMs : prev.delayMs,
+        }));
+      }
+    },
+    []
+  );
+
+  const syncAccountDataFromServer = useCallback(
+    async (userId?: string) => {
+      const qs = userId ? `?userId=${encodeURIComponent(userId)}` : "";
+      const headers: Record<string, string> = userId
+        ? { "x-cva-user-id": userId }
+        : {};
+
+      // 1. Fetch Account Settings & Masked API Profiles from Server DB
+      const settingsPromise = fetch(`/api/user/settings${qs}`, { headers })
+        .then((res) => (res.ok ? res.json() : null))
+        .then(
+          async (
+            srvSettings: {
+              profiles?: RobloxApiProfile[];
+              activeProfileId?: string | null;
+              concurrency?: 1 | 2 | 3 | 4 | 5;
+              delayMs?: number;
+            } | null
+          ) => {
+            if (!srvSettings) return;
+
+            // One-time migration if browser had legacy localStorage API keys and server account is still empty
+            let localProfilesToMigrate: RobloxApiProfile[] = [];
+            let localActiveId: string | null = null;
+            try {
+              const rawProfiles = localStorage.getItem(API_PROFILES_KEY);
+              localActiveId = localStorage.getItem(ACTIVE_API_PROFILE_ID_KEY);
+              if (rawProfiles) {
+                const parsed = JSON.parse(rawProfiles) as RobloxApiProfile[];
+                if (Array.isArray(parsed)) {
+                  localProfilesToMigrate = parsed.filter((p) =>
+                    Boolean(p.apiKey?.trim())
+                  );
+                }
+              } else {
+                const rawLegacy = localStorage.getItem(SETTINGS_STORAGE_KEY);
+                if (rawLegacy) {
+                  const leg = JSON.parse(rawLegacy) as Partial<RobloxSettings>;
+                  if (leg.apiKey?.trim()) {
+                    const oType: OwnerType =
+                      leg.ownerType === "group" ? "group" : "user";
+                    const oId =
+                      oType === "group"
+                        ? (leg.groupId ?? "")
+                        : (leg.userId ?? "");
+                    if (oId) {
+                      localProfilesToMigrate = [
+                        {
+                          id: `prof_${Date.now()}`,
+                          label: leg.targetName?.trim() || "Default Profile",
+                          apiKey: leg.apiKey.trim(),
+                          ownerType: oType,
+                          ownerId: oId,
+                          isConnected: false,
+                          lastUsedAt: new Date().toISOString(),
+                        },
+                      ];
+                    }
+                  }
+                }
+              }
+            } catch {
+              // ignore malformed local cache
+            }
+
+            if (
+              (!srvSettings.profiles || srvSettings.profiles.length === 0) &&
+              localProfilesToMigrate.length > 0
+            ) {
+              const migRes = await fetch("/api/user/settings", {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  ...headers,
+                },
+                body: JSON.stringify({
+                  userId,
+                  action: "migrate_local_profiles",
+                  profiles: localProfilesToMigrate,
+                  activeProfileId: localActiveId,
+                }),
+              });
+              if (migRes.ok) {
+                const migrated = (await migRes.json()) as typeof srvSettings;
+                applyServerSettingsPayload(migrated ?? {});
+              } else {
+                applyServerSettingsPayload(srvSettings);
+              }
+            } else {
+              applyServerSettingsPayload(srvSettings);
+            }
+
+            // Purge plaintext API keys from browser localStorage
+            try {
+              localStorage.removeItem(API_PROFILES_KEY);
+              localStorage.removeItem(ACTIVE_API_PROFILE_ID_KEY);
+              localStorage.removeItem(SETTINGS_STORAGE_KEY);
+            } catch {
+              // ignore
+            }
+          }
+        )
+        .catch(() => {});
+
+      // 2. Fetch Account Upload History & Logs from Server DB
+      const historyPromise = fetch(`/api/history${qs}`, { headers })
+        .then((res) => (res.ok ? res.json() : null))
+        .then(async (data: { items?: UploadHistoryItem[] } | null) => {
+          const srvItems = Array.isArray(data?.items) ? data!.items! : [];
+
+          // Migrate any un-synced local history items once before clearing localStorage
+          let localOnly: UploadHistoryItem[] = [];
+          try {
+            const rawHist = localStorage.getItem(HISTORY_STORAGE_KEY);
+            if (rawHist) {
+              const parsed = JSON.parse(rawHist) as UploadHistoryItem[];
+              if (Array.isArray(parsed)) {
+                const srvIds = new Set(srvItems.map((s) => s.id));
+                const srvAssets = new Set(
+                  srvItems.map((s) => s.assetId).filter(Boolean)
+                );
+                localOnly = parsed.filter(
+                  (l) =>
+                    !srvIds.has(l.id) &&
+                    !(l.assetId && srvAssets.has(l.assetId))
+                );
+              }
+              localStorage.removeItem(HISTORY_STORAGE_KEY);
+            }
+          } catch {
+            // ignore
+          }
+
+          if (localOnly.length > 0 && userId) {
+            for (const item of localOnly) {
+              await fetch("/api/history", {
+                method: "POST",
+                headers: { "Content-Type": "application/json", ...headers },
+                body: JSON.stringify({ userId, item }),
+              }).catch(() => {});
+            }
+            const refreshed = await fetch(`/api/history${qs}`, { headers })
+              .then((r) => (r.ok ? r.json() : null))
+              .catch(() => null);
+            if (Array.isArray(refreshed?.items)) {
+              setUploadHistory(refreshed.items);
+              return;
+            }
+          }
+
+          setUploadHistory(srvItems);
+        })
+        .catch(() => {});
+
+      await Promise.all([settingsPromise, historyPromise]);
+    },
+    [applyServerSettingsPayload]
+  );
+
+  // Restore authenticated session (HttpOnly cookie or cached userId) and load settings + history from Server DB
   useEffect(() => {
+    let cachedUser: CvaDiscordProfile | null = null;
     try {
       const joined = localStorage.getItem(DISCORD_JOINED_KEY) === "true";
       const rawUser = localStorage.getItem(DISCORD_USER_KEY);
-      let loadedUserId: string | undefined;
-      if (rawUser) {
-        const parsedUser = JSON.parse(rawUser) as CvaDiscordProfile;
-        setDiscordUser(parsedUser);
-        setHasJoinedDiscord(joined);
-        loadedUserId = parsedUser.userId;
-      } else {
-        setHasJoinedDiscord(false);
-      }
-
-      const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
-      let legacySettings: Partial<RobloxSettings> | null = null;
-      if (raw) {
-        legacySettings = JSON.parse(raw) as Partial<RobloxSettings>;
-        setConcurrencyConfig({
-          concurrency:
-            legacySettings.concurrency === 1 ||
-            legacySettings.concurrency === 2 ||
-            legacySettings.concurrency === 3 ||
-            legacySettings.concurrency === 4 ||
-            legacySettings.concurrency === 5
-              ? legacySettings.concurrency
-              : 3,
-          delayMs:
-            typeof legacySettings.delayMs === "number"
-              ? legacySettings.delayMs
-              : 0,
-        });
-      }
-
-      const rawProfiles = localStorage.getItem(API_PROFILES_KEY);
-      const rawActiveId = localStorage.getItem(ACTIVE_API_PROFILE_ID_KEY);
-
-      if (rawProfiles) {
-        const parsedProfiles = JSON.parse(rawProfiles) as RobloxApiProfile[];
-        if (Array.isArray(parsedProfiles) && parsedProfiles.length > 0) {
-          setApiProfiles(parsedProfiles);
-          const validActive =
-            parsedProfiles.find((p) => p.id === rawActiveId)?.id ??
-            parsedProfiles[0].id;
-          setActiveProfileId(validActive);
-        }
-      } else if (legacySettings?.apiKey?.trim()) {
-        // Automatic migration from legacy single-key storage
-        const migratedId =
-          typeof crypto !== "undefined" && crypto.randomUUID
-            ? crypto.randomUUID()
-            : `prof_${Date.now()}`;
-        const ownerType: OwnerType =
-          legacySettings.ownerType === "group" ? "group" : "user";
-        const ownerId =
-          ownerType === "group"
-            ? legacySettings.groupId ?? ""
-            : legacySettings.userId ?? "";
-        const migrated: RobloxApiProfile = {
-          id: migratedId,
-          label: legacySettings.targetName?.trim() || "Default Profile",
-          apiKey: legacySettings.apiKey.trim(),
-          ownerType,
-          ownerId,
-          isConnected: false,
-          lastUsedAt: new Date().toISOString(),
-        };
-        setApiProfiles([migrated]);
-        setActiveProfileId(migratedId);
-        localStorage.setItem(API_PROFILES_KEY, JSON.stringify([migrated]));
-        localStorage.setItem(ACTIVE_API_PROFILE_ID_KEY, migratedId);
-      }
-      const rawHist = localStorage.getItem(HISTORY_STORAGE_KEY);
-      if (rawHist) {
-        const parsedHist = JSON.parse(rawHist) as UploadHistoryItem[];
-        if (Array.isArray(parsedHist)) {
-          setUploadHistory(parsedHist);
-        }
-      }
-
-      if (loadedUserId) {
-        fetch(`/api/history?userId=${encodeURIComponent(loadedUserId)}`)
-          .then((res) => res.json())
-          .then((data: { items?: UploadHistoryItem[] }) => {
-            if (!Array.isArray(data.items) || data.items.length === 0) return;
-            setUploadHistory((prev) => {
-              const seen = new Set(prev.map((p) => p.id));
-              const merged = [...prev];
-              for (const srvItem of data.items!) {
-                if (!seen.has(srvItem.id)) {
-                  merged.push(srvItem);
-                  seen.add(srvItem.id);
-                }
-              }
-              merged.sort(
-                (a, b) =>
-                  new Date(b.uploadedAt).getTime() -
-                  new Date(a.uploadedAt).getTime()
-              );
-              try {
-                localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(merged));
-              } catch {
-                // ignore
-              }
-              return merged;
-            });
-          })
-          .catch(() => {
-            // ignore offline history fetch
-          });
+      if (joined && rawUser) {
+        cachedUser = JSON.parse(rawUser) as CvaDiscordProfile;
+        setDiscordUser(cachedUser);
+        setHasJoinedDiscord(true);
       }
     } catch {
-      setHasJoinedDiscord(false);
+      // ignore
     }
-  }, []);
+
+    const qs = cachedUser?.userId
+      ? `?userId=${encodeURIComponent(cachedUser.userId)}`
+      : "";
+    fetch(`/api/users/me${qs}`)
+      .then((res) => res.json())
+      .then((data: { ok?: boolean; user?: CvaDiscordProfile | null }) => {
+        if (data.ok && data.user) {
+          setDiscordUser(data.user);
+          setHasJoinedDiscord(true);
+          try {
+            localStorage.setItem(DISCORD_JOINED_KEY, "true");
+            localStorage.setItem(DISCORD_USER_KEY, JSON.stringify(data.user));
+          } catch {
+            // ignore
+          }
+          void syncAccountDataFromServer(data.user.userId);
+        } else if (!cachedUser) {
+          setHasJoinedDiscord(false);
+        }
+      })
+      .catch(() => {
+        if (cachedUser?.userId) {
+          void syncAccountDataFromServer(cachedUser.userId);
+        }
+      });
+  }, [syncAccountDataFromServer]);
 
   const discordUserRef = useRef<CvaDiscordProfile | null>(discordUser);
   discordUserRef.current = discordUser;
@@ -316,25 +432,30 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
         moderationReason: null,
       };
       setUploadHistory((prev) => {
-        const next = [newEntry, ...prev];
-        try {
-          localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(next));
-        } catch {
-          // ignore storage quota errors
-        }
-        return next;
+        const filtered = prev.filter(
+          (p) => !(newEntry.assetId && p.assetId === newEntry.assetId)
+        );
+        return [newEntry, ...filtered];
       });
 
       const uid = discordUserRef.current?.userId;
-      if (uid) {
-        fetch("/api/history", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ userId: uid, item: newEntry }),
-        }).catch(() => {
+      fetch("/api/history", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(uid ? { "x-cva-user-id": uid } : {}),
+        },
+        body: JSON.stringify({ userId: uid, item: newEntry }),
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data: { items?: UploadHistoryItem[] } | null) => {
+          if (Array.isArray(data?.items)) {
+            setUploadHistory(data!.items!);
+          }
+        })
+        .catch(() => {
           // ignore
         });
-      }
     },
     []
   );
@@ -467,7 +588,17 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
       };
     }
     return {
-      apiKey: activeProfile.apiKey,
+      apiKey:
+        activeProfile.apiKey ||
+        activeProfile.maskedApiKey ||
+        (activeProfile.hasApiKey ? "__SERVER_SAVED__" : ""),
+      hasApiKey: Boolean(
+        activeProfile.hasApiKey ||
+          activeProfile.maskedApiKey ||
+          activeProfile.apiKey?.trim()
+      ),
+      maskedApiKey: activeProfile.maskedApiKey,
+      activeProfileId: activeProfile.id,
       ownerType: activeProfile.ownerType,
       userId: activeProfile.ownerType === "user" ? activeProfile.ownerId : "",
       groupId: activeProfile.ownerType === "group" ? activeProfile.ownerId : "",
@@ -544,77 +675,48 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
     [settings.apiKey]
   );
 
-  const handleSaveDiscordProfile = useCallback((profile: CvaDiscordProfile) => {
-    try {
-      localStorage.setItem(DISCORD_JOINED_KEY, "true");
-      localStorage.setItem(DISCORD_USER_KEY, JSON.stringify(profile));
-    } catch {
-      // ignore storage errors
-    }
-    setDiscordUser(profile);
-    setHasJoinedDiscord(true);
-    setIsEditingProfile(false);
-
-    if (profile.userId) {
-      fetch(`/api/history?userId=${encodeURIComponent(profile.userId)}`)
-        .then((res) => res.json())
-        .then((data: { items?: UploadHistoryItem[] }) => {
-          if (!Array.isArray(data.items) || data.items.length === 0) return;
-          setUploadHistory((prev) => {
-            const seen = new Set(prev.map((p) => p.id));
-            const merged = [...prev];
-            for (const srvItem of data.items!) {
-              if (!seen.has(srvItem.id)) {
-                merged.push(srvItem);
-                seen.add(srvItem.id);
-              }
-            }
-            merged.sort(
-              (a, b) =>
-                new Date(b.uploadedAt).getTime() -
-                new Date(a.uploadedAt).getTime()
-            );
-            try {
-              localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(merged));
-            } catch {
-              // ignore
-            }
-            return merged;
-          });
-        })
-        .catch(() => {});
-    }
-  }, []);
-
-  const handleLogoutDiscordProfile = useCallback(() => {
-    try {
-      localStorage.removeItem(DISCORD_JOINED_KEY);
-      localStorage.removeItem(DISCORD_USER_KEY);
-    } catch {
-      // ignore
-    }
-    setDiscordUser(null);
-    setHasJoinedDiscord(false);
-    setIsEditingProfile(false);
-  }, []);
-
-  const persistProfiles = useCallback(
-    (nextProfiles: RobloxApiProfile[], nextActiveId: string | null) => {
-      setApiProfiles(nextProfiles);
-      setActiveProfileId(nextActiveId);
+  const handleSaveDiscordProfile = useCallback(
+    (profile: CvaDiscordProfile) => {
       try {
-        localStorage.setItem(API_PROFILES_KEY, JSON.stringify(nextProfiles));
-        if (nextActiveId) {
-          localStorage.setItem(ACTIVE_API_PROFILE_ID_KEY, nextActiveId);
-        } else {
-          localStorage.removeItem(ACTIVE_API_PROFILE_ID_KEY);
-        }
+        localStorage.setItem(DISCORD_JOINED_KEY, "true");
+        localStorage.setItem(DISCORD_USER_KEY, JSON.stringify(profile));
       } catch {
         // ignore storage errors
       }
+      setDiscordUser(profile);
+      setHasJoinedDiscord(true);
+      setIsEditingProfile(false);
+      setTestResult(null);
+
+      void syncAccountDataFromServer(profile.userId);
     },
-    []
+    [syncAccountDataFromServer]
   );
+
+  const handleLogoutDiscordProfile = useCallback(() => {
+    // End server session cookie only; NEVER deletes user settings, API keys, or upload history in DB
+    fetch("/api/users/logout", { method: "POST" }).catch(() => {});
+
+    try {
+      localStorage.removeItem(DISCORD_JOINED_KEY);
+      localStorage.removeItem(DISCORD_USER_KEY);
+      localStorage.removeItem(API_PROFILES_KEY);
+      localStorage.removeItem(ACTIVE_API_PROFILE_ID_KEY);
+      localStorage.removeItem(SETTINGS_STORAGE_KEY);
+      localStorage.removeItem(HISTORY_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+
+    // Clear only transient browser UI memory
+    setDiscordUser(null);
+    setHasJoinedDiscord(false);
+    setIsEditingProfile(false);
+    setApiProfiles([]);
+    setActiveProfileId(null);
+    setUploadHistory([]);
+    setTestResult(null);
+  }, []);
 
   const handleSaveApiProfile = useCallback(
     (data: {
@@ -625,131 +727,150 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
       ownerId: string;
     }) => {
       setTestResult(null);
-      const now = new Date().toISOString();
+      const uid = discordUserRef.current?.userId;
       const targetId =
         data.id ??
         (typeof crypto !== "undefined" && crypto.randomUUID
           ? crypto.randomUUID()
           : `prof_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
 
-      if (data.id) {
-        const next = apiProfiles.map((p) =>
-          p.id === data.id
-            ? {
-                ...p,
-                label: data.label,
-                apiKey: data.apiKey,
-                ownerType: data.ownerType,
-                ownerId: data.ownerId,
-                ownerName:
-                  p.ownerId === data.ownerId && p.ownerType === data.ownerType
-                    ? p.ownerName
-                    : undefined,
-                isConnected: p.apiKey === data.apiKey ? p.isConnected : false,
-                lastUsedAt: now,
-              }
-            : p
+      void (async () => {
+        const resolvedName = await resolveOwnerNameRemote(
+          data.ownerType,
+          data.ownerId
         );
-        persistProfiles(next, data.id);
-      } else {
-        const created: RobloxApiProfile = {
-          id: targetId,
-          label: data.label,
-          apiKey: data.apiKey,
-          ownerType: data.ownerType,
-          ownerId: data.ownerId,
-          isConnected: false,
-          lastUsedAt: now,
-        };
-        persistProfiles([...apiProfiles, created], targetId);
-      }
-
-      void resolveOwnerNameRemote(data.ownerType, data.ownerId).then(
-        (resolved) => {
-          if (!resolved) return;
-          setApiProfiles((prev) => {
-            const updated = prev.map((p) =>
-              p.id === targetId ? { ...p, ownerName: resolved } : p
-            );
-            try {
-              localStorage.setItem(API_PROFILES_KEY, JSON.stringify(updated));
-            } catch {
-              // ignore
-            }
-            return updated;
-          });
+        const res = await fetch("/api/user/settings", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(uid ? { "x-cva-user-id": uid } : {}),
+          },
+          body: JSON.stringify({
+            userId: uid,
+            action: "save_profile",
+            id: targetId,
+            label: data.label,
+            apiKey: data.apiKey || undefined,
+            ownerType: data.ownerType,
+            ownerId: data.ownerId,
+            ...(resolvedName ? { ownerName: resolvedName } : {}),
+          }),
+        });
+        if (res.ok) {
+          const payload = await res.json();
+          applyServerSettingsPayload(payload);
         }
-      );
+      })();
     },
-    [apiProfiles, persistProfiles, resolveOwnerNameRemote]
+    [applyServerSettingsPayload, resolveOwnerNameRemote]
   );
 
   const handleSwitchApiProfile = useCallback(
     (id: string) => {
       setTestResult(null);
-      const now = new Date().toISOString();
-      const next = apiProfiles.map((p) =>
-        p.id === id ? { ...p, lastUsedAt: now } : p
-      );
-      persistProfiles(next, id);
+      setActiveProfileId(id);
+      const uid = discordUserRef.current?.userId;
+      fetch("/api/user/settings", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(uid ? { "x-cva-user-id": uid } : {}),
+        },
+        body: JSON.stringify({
+          userId: uid,
+          action: "switch_profile",
+          profileId: id,
+        }),
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((payload) => {
+          if (payload) applyServerSettingsPayload(payload);
+        })
+        .catch(() => {});
     },
-    [apiProfiles, persistProfiles]
+    [applyServerSettingsPayload]
   );
 
   const handleDeleteApiProfile = useCallback(
     (id: string) => {
       setTestResult(null);
-      const next = apiProfiles.filter((p) => p.id !== id);
-      const nextActive =
-        activeProfileId === id ? (next[0]?.id ?? null) : activeProfileId;
-      persistProfiles(next, nextActive);
+      const uid = discordUserRef.current?.userId;
+      fetch("/api/user/settings", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(uid ? { "x-cva-user-id": uid } : {}),
+        },
+        body: JSON.stringify({
+          userId: uid,
+          action: "delete_profile",
+          profileId: id,
+        }),
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((payload) => {
+          if (payload) applyServerSettingsPayload(payload);
+        })
+        .catch(() => {});
     },
-    [activeProfileId, apiProfiles, persistProfiles]
+    [applyServerSettingsPayload]
   );
 
   const handleProfileTestResult = useCallback(
     (profileId: string, result: ConnectionTestResult) => {
       setTestResult(result);
-      const next = apiProfiles.map((p) =>
-        p.id === profileId ? { ...p, isConnected: result.ok } : p
-      );
-      persistProfiles(next, activeProfileId);
-
+      const uid = discordUserRef.current?.userId;
       const targetProf = apiProfiles.find((p) => p.id === profileId);
-      if (targetProf && !targetProf.ownerName) {
-        void resolveOwnerNameRemote(
-          targetProf.ownerType,
-          targetProf.ownerId
-        ).then((resolved) => {
-          if (!resolved) return;
-          setApiProfiles((prev) => {
-            const updated = prev.map((p) =>
-              p.id === profileId ? { ...p, ownerName: resolved } : p
-            );
-            try {
-              localStorage.setItem(API_PROFILES_KEY, JSON.stringify(updated));
-            } catch {
-              // ignore
-            }
-            return updated;
-          });
+
+      void (async () => {
+        let resolvedName: string | undefined;
+        if (targetProf && !targetProf.ownerName) {
+          resolvedName =
+            (await resolveOwnerNameRemote(
+              targetProf.ownerType,
+              targetProf.ownerId
+            )) ?? undefined;
+        }
+        const res = await fetch("/api/user/settings", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(uid ? { "x-cva-user-id": uid } : {}),
+          },
+          body: JSON.stringify({
+            userId: uid,
+            action: "update_profile_meta",
+            profileId,
+            isConnected: result.ok,
+            ...(resolvedName ? { ownerName: resolvedName } : {}),
+          }),
         });
-      }
+        if (res.ok) {
+          const payload = await res.json();
+          applyServerSettingsPayload(payload);
+        }
+      })();
     },
-    [activeProfileId, apiProfiles, persistProfiles, resolveOwnerNameRemote]
+    [apiProfiles, applyServerSettingsPayload, resolveOwnerNameRemote]
   );
 
   const handleChangeConcurrency = useCallback(
     (concurrency: 1 | 2 | 3 | 4 | 5, delayMs: number) => {
       setConcurrencyConfig({ concurrency, delayMs });
-      try {
-        localStorage.setItem(
-          SETTINGS_STORAGE_KEY,
-          JSON.stringify({ concurrency, delayMs })
-        );
-      } catch {
-        // ignore
-      }
+      const uid = discordUserRef.current?.userId;
+      fetch("/api/user/settings", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(uid ? { "x-cva-user-id": uid } : {}),
+        },
+        body: JSON.stringify({
+          userId: uid,
+          action: "update_concurrency",
+          concurrency,
+          delayMs,
+        }),
+      }).catch(() => {});
     },
     []
   );
@@ -1154,6 +1275,8 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
               description,
               autoUpload: autoUploadMultiLink,
               apiKey: settings.apiKey,
+              profileId: activeProfile?.id ?? null,
+              userId: discordUser?.userId,
               ownerType: settings.ownerType,
               ownerId,
             }),
@@ -1320,6 +1443,7 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
       config.pitchMode,
       config.speed,
       dict.multilink.missingApiWarning,
+      discordUser?.userId,
       discordUser?.username,
       isRawHttpUrl,
       settings.apiKey,

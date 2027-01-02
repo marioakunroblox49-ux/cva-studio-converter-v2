@@ -74,6 +74,8 @@ export interface RobloxApiProfile {
   id: string;
   label: string;
   apiKey: string;
+  hasApiKey?: boolean;
+  maskedApiKey?: string;
   ownerType: OwnerType;
   ownerId: string;
   ownerName?: string;
@@ -83,6 +85,9 @@ export interface RobloxApiProfile {
 
 export interface RobloxSettings {
   apiKey: string;
+  hasApiKey?: boolean;
+  maskedApiKey?: string;
+  activeProfileId?: string | null;
   ownerType: OwnerType;
   userId: string;
   groupId: string;
