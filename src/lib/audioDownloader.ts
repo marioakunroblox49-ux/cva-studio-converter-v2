@@ -651,7 +651,9 @@ export async function downloadAudioFourLayer(
       );
       return;
     }
+  }
 
+  if (videoId || target.startsWith("ytsearch") || Boolean(titleHint?.trim())) {
     // Jalur C: Smart Multi-Query SoundCloud Fallback
     onStatus?.("Mencari sumber audio cadangan...");
     const jalurCRes = await tryJalurCSoundCloud(

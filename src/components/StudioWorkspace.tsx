@@ -1031,6 +1031,12 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
   >(new Map());
   const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const isRawHttpUrl = useCallback((val?: string | null): boolean => {
+    if (!val) return true;
+    const trimmed = val.trim();
+    return !trimmed || /^https?:\/\//i.test(trimmed);
+  }, []);
+
   const flushMultiLinkPatches = useCallback(() => {
     if (flushTimerRef.current) {
       clearTimeout(flushTimerRef.current);
@@ -1043,10 +1049,18 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
     setMultiLinkItems((prev) =>
       prev.map((item) => {
         const patch = snapshot.get(item.id);
-        return patch ? { ...item, ...patch } : item;
+        if (!patch) return item;
+        // Never overwrite an already-resolved real title with a raw URL
+        const safePatch =
+          patch.title !== undefined &&
+          isRawHttpUrl(patch.title) &&
+          !isRawHttpUrl(item.title)
+            ? { ...patch, title: item.title }
+            : patch;
+        return { ...item, ...safePatch };
       })
     );
-  }, []);
+  }, [isRawHttpUrl]);
 
   const updateMultiLinkItem = useCallback(
     (id: string, patch: Partial<MultiLinkItem>, immediate = false) => {
@@ -1183,13 +1197,13 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
               error?: string;
             };
 
-            if (evt.title) {
+            if (evt.title && !isRawHttpUrl(evt.title)) {
               finalTitle = evt.title;
             }
 
             if (evt.status === "metadata") {
               updateMultiLinkItem(item.id, {
-                title: finalTitle,
+                ...(isRawHttpUrl(finalTitle) ? {} : { title: finalTitle }),
                 duration: evt.duration ?? item.duration,
                 progress: evt.progress ?? 22,
               });
@@ -1197,6 +1211,30 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
             }
 
             if (evt.status === "done") {
+              // Last-chance title resolution before saving to Live Results / History
+              if (isRawHttpUrl(finalTitle)) {
+                try {
+                  const retryMetaRes = await fetchWithTimeout(
+                    "/api/extract/metadata",
+                    {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ url: item.url }),
+                    },
+                    6000
+                  );
+                  const retryMeta = await parseJsonResponseSafe<{
+                    items?: { title: string }[];
+                  }>(retryMetaRes);
+                  const recovered = retryMeta.items?.[0]?.title;
+                  if (recovered && !isRawHttpUrl(recovered)) {
+                    finalTitle = recovered;
+                  }
+                } catch {
+                  // fallback kept
+                }
+              }
+
               updateMultiLinkItem(item.id, {
                 status: "done",
                 title: finalTitle,
@@ -1283,6 +1321,7 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
       config.speed,
       dict.multilink.missingApiWarning,
       discordUser?.username,
+      isRawHttpUrl,
       settings.apiKey,
       settings.groupId,
       settings.ownerType,

@@ -290,7 +290,7 @@ export function MultiLinkAutoPanel({
 
   const handleCopyAllResults = async () => {
     const lines = completedUploads.map(
-      (item) => `${item.title} -> rbxassetid://${item.assetId}`
+      (item) => `${item.title} | rbxassetid://${item.assetId}`
     );
     if (lines.length === 0) return;
     await copyText("all_results", lines.join("\n"));

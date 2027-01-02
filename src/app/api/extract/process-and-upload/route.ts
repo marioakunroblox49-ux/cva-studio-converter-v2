@@ -7,6 +7,7 @@ import {
   downloadAudioWithRetry,
   extractUrlMetadata,
 } from "@/lib/ytdlp-server";
+import { isRawUrlOrEmpty, resolveTrackTitle } from "@/lib/titleResolver";
 import type {
   OutputBitrate,
   OutputFormat,
@@ -122,12 +123,14 @@ export async function POST(req: NextRequest) {
           body.pitchMode === "preserve" ? "preserve" : "classic";
         const autoUpload = body.autoUpload !== false;
 
-        let resolvedTitle = body.title?.trim() || "";
+        let resolvedTitle = isRawUrlOrEmpty(body.title)
+          ? ""
+          : body.title!.trim();
         let resolvedDuration = body.duration ?? null;
         let downloadTarget = body.downloadTarget?.trim() || url;
 
-        // 1. Metadata (if not already fetched)
-        if (!body.skipMetadata || !resolvedTitle) {
+        // 1. Metadata (if not already fetched or if title is still a raw URL)
+        if (!body.skipMetadata || isRawUrlOrEmpty(resolvedTitle)) {
           send({ status: "extracting", progress: 12 });
           const items = await extractUrlMetadata(url);
           if (items.length === 0) {
@@ -200,6 +203,11 @@ export async function POST(req: NextRequest) {
           fs.unlinkSync(inputPath);
         } catch {
           // ignore
+        }
+
+        // Final safeguard: never finish or upload to Roblox with an empty or raw URL title
+        if (isRawUrlOrEmpty(resolvedTitle)) {
+          resolvedTitle = await resolveTrackTitle(url);
         }
 
         if (!autoUpload) {

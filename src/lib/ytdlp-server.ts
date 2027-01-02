@@ -4,6 +4,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { detectPlatform, normalizeMediaUrl } from "./platform-utils";
 import { downloadAudioFourLayer } from "./audioDownloader";
+import { isRawUrlOrEmpty, resolveTrackTitle } from "./titleResolver";
 import type { PlatformCode } from "@/types/audio";
 
 const execFileAsync = promisify(execFile);
@@ -315,20 +316,7 @@ async function tryFastOEmbedMetadata(
 export async function resolveSpotifyMetadata(
   url: string
 ): Promise<ExtractedTrackMeta[]> {
-  const fast = await tryFastOEmbedMetadata(url, "SP");
-  if (fast) return fast;
-
-  const pageRes = await fetch(url, {
-    headers: { "User-Agent": BROWSER_USER_AGENT },
-  });
-  const html = await pageRes.text();
-  const match = html.match(/<title>([^<]+)<\/title>/i);
-  const rawTitle = match?.[1]
-    ?.replace(/\s*\|\s*Spotify.*$/i, "")
-    .replace(/\s*-\s*song and lyrics by\s*/i, " - ")
-    .trim();
-  const title = rawTitle || "Spotify Track";
-
+  const title = await resolveTrackTitle(url);
   return [
     {
       url,
@@ -371,81 +359,27 @@ export async function extractUrlMetadata(
 ): Promise<ExtractedTrackMeta[]> {
   const url = normalizeMediaUrl(rawUrl);
   const cached = metadataCache.get(url);
-  if (cached && cached.expiresAt > Date.now()) {
+  if (
+    cached &&
+    cached.expiresAt > Date.now() &&
+    cached.items.length > 0 &&
+    !isRawUrlOrEmpty(cached.items[0].title)
+  ) {
     return cached.items;
   }
 
   const platform = detectPlatform(url);
 
-  // 1. Lightweight oEmbed first (fast, immune to bot checks)
-  const oembedItems = await tryFastOEmbedMetadata(url, platform);
-  if (oembedItems && oembedItems.length > 0) {
-    metadataCache.set(url, {
-      items: oembedItems,
-      expiresAt: Date.now() + METADATA_CACHE_TTL_MS,
-    });
-    return oembedItems;
-  }
-
-  if (platform === "SP") {
-    const spItems = await resolveSpotifyMetadata(url);
-    metadataCache.set(url, {
-      items: spItems,
-      expiresAt: Date.now() + METADATA_CACHE_TTL_MS,
-    });
-    return spItems;
-  }
-
-  // 2. Fallback to yt-dlp metadata extraction (always 1 link = 1 track)
-  const baseArgs = ["--dump-json", "--skip-download", url];
-
-  let stdout = "";
-  try {
-    ({ stdout } = await runYtDlp(
-      [...baseArgs, "--extractor-args", "youtube:player_client=tv,web"],
-      25000
-    ));
-  } catch {
-    try {
-      ({ stdout } = await runYtDlp(
-        [
-          ...baseArgs,
-          "--extractor-args",
-          "youtube:player_client=android",
-          "--user-agent",
-          BROWSER_USER_AGENT,
-        ],
-        25000
-      ));
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Metadata gagal.";
-      throw new Error(formatFriendlyYtDlpError(msg));
-    }
-  }
-
-  const firstLine = stdout
-    .trim()
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .find(Boolean);
-
-  if (!firstLine) {
-    throw new Error("Metadata audio tidak ditemukan dari link.");
-  }
-
-  const entry = JSON.parse(firstLine) as YtDlpJsonEntry;
-  const entryUrl = entry.webpage_url || url;
-  const title = (entry.fulltitle || entry.title || "Untitled Audio").trim();
+  // Centralized Multi-Platform Real-Time Title Resolver (YouTube, Spotify, SoundCloud, TikTok, Instagram, Generic)
+  const resolvedTitle = await resolveTrackTitle(url);
   const items: ExtractedTrackMeta[] = [
     {
-      url: entryUrl,
-      title,
-      duration:
-        typeof entry.duration === "number" && Number.isFinite(entry.duration)
-          ? entry.duration
-          : null,
+      url,
+      title: resolvedTitle,
+      duration: null,
       platform,
-      downloadTarget: entryUrl,
+      downloadTarget:
+        platform === "SP" ? `ytsearch1:${resolvedTitle} audio` : url,
     },
   ];
 
