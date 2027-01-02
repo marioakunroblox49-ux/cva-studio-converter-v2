@@ -28,7 +28,7 @@ interface UploadHistoryPanelProps {
   onExportToLuau: (items: UploadHistoryItem[]) => void;
 }
 
-type StatusFilter = "all" | "active" | "moderated";
+type StatusFilter = "all" | "active" | "pending" | "moderated";
 
 export function UploadHistoryPanel({
   dict,
@@ -52,6 +52,18 @@ export function UploadHistoryPanel({
     return Array.from(set);
   }, [history]);
 
+  const counts = useMemo(() => {
+    let active = 0;
+    let pending = 0;
+    let moderated = 0;
+    for (const item of history) {
+      if (item.moderationStatus === "Approved") active += 1;
+      else if (item.moderationStatus === "Reviewing") pending += 1;
+      else if (item.moderationStatus === "Moderated / Removed") moderated += 1;
+    }
+    return { active, pending, moderated };
+  }, [history]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return history.filter((item) => {
@@ -64,6 +76,9 @@ export function UploadHistoryPanel({
       }
 
       if (statusFilter === "active" && item.moderationStatus !== "Approved") {
+        return false;
+      }
+      if (statusFilter === "pending" && item.moderationStatus !== "Reviewing") {
         return false;
       }
       if (
@@ -88,13 +103,25 @@ export function UploadHistoryPanel({
   };
 
   const handleCopyActiveIds = async () => {
-    const active = filtered.filter(
-      (i) => i.moderationStatus !== "Moderated / Removed"
+    const active = history.filter(
+      (i) => i.moderationStatus === "Approved" && Boolean(i.assetId)
     );
     if (active.length === 0) return;
     await copyText(
       "copy_active",
-      active.map((i) => `rbxassetid://${i.assetId}`).join("\n")
+      active.map((i) => `${i.title} | rbxassetid://${i.assetId}`).join("\n")
+    );
+  };
+
+  const handleCopyModeratedIds = async () => {
+    const moderated = history.filter(
+      (i) =>
+        i.moderationStatus === "Moderated / Removed" && Boolean(i.assetId)
+    );
+    if (moderated.length === 0) return;
+    await copyText(
+      "copy_moderated",
+      moderated.map((i) => `${i.title} | rbxassetid://${i.assetId}`).join("\n")
     );
   };
 
@@ -120,6 +147,17 @@ export function UploadHistoryPanel({
             </span>
           </div>
           <p className="mt-1 text-xs text-[#8E8E93]">{dict.history.subtitle}</p>
+          <div className="tabular-nums mt-2.5 flex flex-wrap items-center gap-2 text-[11px]">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/20 bg-emerald-400/10 px-2.5 py-0.5 font-medium text-emerald-300/90">
+              Aktif: {counts.active}
+            </span>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/20 bg-amber-400/10 px-2.5 py-0.5 font-medium text-amber-200/90">
+              Pending: {counts.pending}
+            </span>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-red-400/25 bg-red-400/15 px-2.5 py-0.5 font-medium text-red-300">
+              Moderasi: {counts.moderated}
+            </span>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -145,16 +183,30 @@ export function UploadHistoryPanel({
 
           <button
             type="button"
-            disabled={filtered.length === 0}
+            disabled={counts.active === 0}
             onClick={handleCopyActiveIds}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.05] px-3 py-2 text-xs font-medium text-[#F5F5F7] transition-colors hover:border-white/30 disabled:opacity-40"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-400/25 bg-emerald-400/10 px-3 py-2 text-xs font-medium text-emerald-200 transition-colors hover:border-emerald-400/40 disabled:opacity-40"
           >
             {copiedKey === "copy_active" ? (
               <Check className="h-3.5 w-3.5 stroke-[1.75]" />
             ) : (
               <Copy className="h-3.5 w-3.5 stroke-[1.75]" />
             )}
-            {dict.history.copyActiveIds}
+            Copy ID Aktif
+          </button>
+
+          <button
+            type="button"
+            disabled={counts.moderated === 0}
+            onClick={handleCopyModeratedIds}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-red-400/25 bg-red-400/10 px-3 py-2 text-xs font-medium text-red-200 transition-colors hover:border-red-400/40 disabled:opacity-40"
+          >
+            {copiedKey === "copy_moderated" ? (
+              <Check className="h-3.5 w-3.5 stroke-[1.75]" />
+            ) : (
+              <Copy className="h-3.5 w-3.5 stroke-[1.75]" />
+            )}
+            Copy ID Moderasi
           </button>
 
           <button
@@ -186,8 +238,9 @@ export function UploadHistoryPanel({
           {(
             [
               { id: "all", label: dict.history.filterAll },
-              { id: "active", label: dict.history.filterActive },
-              { id: "moderated", label: dict.history.filterModerated },
+              { id: "active", label: "Aktif" },
+              { id: "pending", label: "Pending" },
+              { id: "moderated", label: "Moderasi" },
             ] as { id: StatusFilter; label: string }[]
           ).map((f) => (
             <button

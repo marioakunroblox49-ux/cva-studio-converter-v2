@@ -1369,6 +1369,7 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
                 appendHistoryItem({
                   title: finalTitle,
                   assetId: evt.assetId,
+                  sourceUrl: item.url,
                   platform: item.platform,
                   speed: targetSpeed,
                   playbackSpeed: targetPlayback,
@@ -1768,6 +1769,35 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
     tracks.filter((t) => t.uploadStatus === "done").length +
     multiLinkItems.filter((m) => m.status === "done" && Boolean(m.assetId))
       .length;
+
+  const autoCheckedHistoryRef = useRef(false);
+
+  // Auto-check unchecked/reviewing items once when Riwayat Upload tab is opened
+  useEffect(() => {
+    if (activeTab !== "history") {
+      autoCheckedHistoryRef.current = false;
+      return;
+    }
+    if (autoCheckedHistoryRef.current) return;
+    if (!settings.apiKey.trim() || isCheckingModeration) return;
+    const candidates = uploadHistory
+      .filter(
+        (h) =>
+          Boolean(h.assetId) &&
+          (h.moderationStatus === "Unknown" ||
+            h.moderationStatus === "Reviewing")
+      )
+      .map((h) => h.assetId);
+    if (candidates.length === 0) return;
+    autoCheckedHistoryRef.current = true;
+    void handleCheckModeration(candidates);
+  }, [
+    activeTab,
+    handleCheckModeration,
+    isCheckingModeration,
+    settings.apiKey,
+    uploadHistory,
+  ]);
 
   if (!authChecked) {
     return <div className="min-h-screen bg-[#070709]" />;

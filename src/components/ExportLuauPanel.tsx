@@ -21,21 +21,37 @@ type ExportFormat = "luau" | "json" | "csv";
 export function ExportLuauPanel({ dict, tracks }: ExportLuauPanelProps) {
   const [format, setFormat] = useState<ExportFormat>("luau");
   const [includeUnuploaded, setIncludeUnuploaded] = useState(false);
+  const [onlyActive, setOnlyActive] = useState(true);
   const [copied, setCopied] = useState(false);
 
+  const moderatedCount = useMemo(
+    () =>
+      tracks.filter((t) => t.moderationStatus === "Moderated / Removed").length,
+    [tracks]
+  );
+
+  const eligibleTracks = useMemo(() => {
+    if (!onlyActive) return tracks;
+    return tracks.filter(
+      (t) => t.moderationStatus !== "Moderated / Removed"
+    );
+  }, [tracks, onlyActive]);
+
   const exportTracks = useMemo(() => {
-    return includeUnuploaded ? tracks : tracks.filter((t) => Boolean(t.assetId));
-  }, [tracks, includeUnuploaded]);
+    return includeUnuploaded
+      ? eligibleTracks
+      : eligibleTracks.filter((t) => Boolean(t.assetId));
+  }, [eligibleTracks, includeUnuploaded]);
 
   const code = useMemo(() => {
     if (format === "luau") {
-      return generateLuauModule(tracks, includeUnuploaded);
+      return generateLuauModule(eligibleTracks, includeUnuploaded);
     }
     if (format === "json") {
       return generateJsonExport(exportTracks);
     }
     return generateCsvExport(exportTracks);
-  }, [format, tracks, exportTracks, includeUnuploaded]);
+  }, [format, eligibleTracks, exportTracks, includeUnuploaded]);
 
   const handleCopy = async () => {
     await navigator.clipboard.writeText(code);
@@ -115,15 +131,33 @@ export function ExportLuauPanel({ dict, tracks }: ExportLuauPanelProps) {
         </div>
       </div>
 
-      <label className="mb-4 inline-flex cursor-pointer items-center gap-2.5 text-xs text-[#8E8E93]">
-        <input
-          type="checkbox"
-          checked={includeUnuploaded}
-          onChange={(e) => setIncludeUnuploaded(e.target.checked)}
-          className="h-3.5 w-3.5 rounded border-white/20 bg-black/40 accent-white"
-        />
-        <span>{dict.export.includeUnuploaded}</span>
-      </label>
+      <div className="mb-4 flex flex-wrap items-center gap-4 text-xs text-[#8E8E93]">
+        <label className="inline-flex cursor-pointer items-center gap-2.5">
+          <input
+            type="checkbox"
+            checked={onlyActive}
+            onChange={(e) => setOnlyActive(e.target.checked)}
+            className="h-3.5 w-3.5 rounded border-white/20 bg-black/40 accent-white"
+          />
+          <span>Hanya ekspor audio Aktif (lewati lagu kena moderasi)</span>
+        </label>
+
+        {onlyActive && moderatedCount > 0 && (
+          <span className="tabular-nums rounded-full border border-red-400/20 bg-red-400/10 px-2.5 py-0.5 text-[11px] text-red-300">
+            {moderatedCount} audio kena moderasi dilewati
+          </span>
+        )}
+
+        <label className="inline-flex cursor-pointer items-center gap-2.5">
+          <input
+            type="checkbox"
+            checked={includeUnuploaded}
+            onChange={(e) => setIncludeUnuploaded(e.target.checked)}
+            className="h-3.5 w-3.5 rounded border-white/20 bg-black/40 accent-white"
+          />
+          <span>{dict.export.includeUnuploaded}</span>
+        </label>
+      </div>
 
       {exportTracks.length === 0 ? (
         <div className="rounded-xl border border-dashed border-white/10 bg-black/20 py-10 text-center text-xs text-[#8E8E93]">

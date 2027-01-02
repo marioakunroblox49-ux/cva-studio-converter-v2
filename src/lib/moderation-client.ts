@@ -23,7 +23,7 @@ export async function checkRobloxModeration(
 
   if (cleanIds.length === 0) return {};
 
-  const res = await fetch("/api/roblox/moderation-check", {
+  const res = await fetch("/api/roblox/check-moderation", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",

@@ -767,12 +767,14 @@ export function patchHistoryModeration(
 ): UploadHistoryItem[] {
   const db = ensureDb();
   const list = db.history[userId] ?? [];
+  const checkedAt = new Date().toISOString();
   const next = list.map((item) =>
     updates[item.assetId]
       ? {
           ...item,
           moderationStatus: updates[item.assetId].status,
           moderationReason: updates[item.assetId].reason,
+          moderationCheckedAt: checkedAt,
         }
       : item
   );

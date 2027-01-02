@@ -267,6 +267,7 @@ export async function POST(req: NextRequest) {
             id: `srv_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
             title: resolvedTitle,
             assetId: finalAssetId,
+            sourceUrl: url,
             platform: detectPlatform(url),
             speed,
             playbackSpeed: pbSpeed,

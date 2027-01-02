@@ -141,6 +141,7 @@ export interface UploadHistoryItem {
   id: string;
   title: string;
   assetId: string;
+  sourceUrl?: string;
   platform: PlatformCode | "LOCAL";
   speed: number;
   playbackSpeed: string;
@@ -154,6 +155,7 @@ export interface UploadHistoryItem {
   uploadedAt: string;
   moderationStatus: ModerationStatus;
   moderationReason?: string | null;
+  moderationCheckedAt?: string | null;
 }
 
 export interface DiscordUser {
