@@ -66,6 +66,10 @@ export function TopNav({
   const [apiMenuOpen, setApiMenuOpen] = useState(false);
   const headerRef = useRef<HTMLElement>(null);
   const innerRef = useRef<HTMLDivElement>(null);
+  const navRef = useRef<HTMLElement>(null);
+  const pillRef = useRef<HTMLDivElement>(null);
+  const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const hasInitializedPillRef = useRef(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const apiMenuRef = useRef<HTMLDivElement>(null);
 
@@ -130,6 +134,39 @@ export function TopNav({
 
     return () => ctx.revert();
   }, []);
+
+  useEffect(() => {
+    const updatePill = (animate: boolean) => {
+      const activeEl = tabRefs.current[activeTab];
+      const pillEl = pillRef.current;
+      if (!activeEl || !pillEl) return;
+
+      const target = {
+        x: activeEl.offsetLeft,
+        y: activeEl.offsetTop,
+        width: activeEl.offsetWidth,
+        height: activeEl.offsetHeight,
+        opacity: 1,
+      };
+
+      if (animate && hasInitializedPillRef.current) {
+        gsap.to(pillEl, {
+          ...target,
+          duration: 0.35,
+          ease: "power3.out",
+          overwrite: "auto",
+        });
+      } else {
+        gsap.set(pillEl, target);
+        hasInitializedPillRef.current = true;
+      }
+    };
+
+    updatePill(true);
+    const handleResize = () => updatePill(false);
+    window.addEventListener("resize", handleResize);
+    return () => window.removeEventListener("resize", handleResize);
+  }, [activeTab, locale, queueCount, multiLinkCount, uploadedCount, historyCount]);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -244,25 +281,36 @@ export function TopNav({
           </div>
         </div>
 
-        <nav className="order-3 flex w-full items-center gap-1 overflow-x-auto rounded-xl border border-white/10 bg-white/[0.03] p-1 lg:order-2 lg:w-auto">
+        <nav
+          ref={navRef}
+          className="relative order-3 flex w-full items-center gap-1 overflow-x-auto rounded-xl border border-white/10 bg-white/[0.03] p-1 lg:order-2 lg:w-auto"
+        >
+          <div
+            ref={pillRef}
+            aria-hidden="true"
+            className="pointer-events-none absolute left-0 top-0 z-0 rounded-lg bg-[#FFFFFF] opacity-0 shadow-sm"
+          />
           {tabs.map((tab) => {
             const isActive = activeTab === tab.id;
             return (
               <button
                 key={tab.id}
+                ref={(el) => {
+                  tabRefs.current[tab.id] = el;
+                }}
                 type="button"
                 onClick={() => onTabChange(tab.id)}
-                className={`flex shrink-0 items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-medium transition-all duration-200 hover:-translate-y-0.5 active:scale-[0.98] ${
+                className={`relative z-10 flex shrink-0 items-center gap-2 rounded-lg bg-transparent px-3 py-1.5 text-xs font-medium transition-colors duration-200 ${
                   isActive
-                    ? "bg-[#FFFFFF] text-[#070709] shadow-sm"
-                    : "text-[#8E8E93] hover:bg-white/[0.06] hover:text-[#F5F5F7]"
+                    ? "text-[#070709]"
+                    : "text-[#8E8E93] hover:text-[#F5F5F7]"
                 }`}
               >
                 {tab.icon}
                 <span>{tab.label}</span>
                 {tab.badge !== undefined && (
                   <span
-                    className={`tabular-nums rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${
+                    className={`tabular-nums rounded-md px-1.5 py-0.5 text-[10px] font-semibold transition-colors duration-200 ${
                       isActive
                         ? "bg-black/10 text-[#070709]"
                         : "bg-white/10 text-[#F5F5F7]"
