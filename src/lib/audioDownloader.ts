@@ -371,20 +371,22 @@ async function tryLayer4SoundCloudSearch(
   errors: string[],
   titleHint?: string
 ): Promise<boolean> {
-  const rawTitle =
+  const originalTitle =
     titleHint?.trim() || (await resolveOEmbedTitleForSearch(youtubeUrl));
-  if (!rawTitle) {
+  if (!originalTitle) {
     errors.push("Layer 4 (Fallback): Judul lagu tidak tersedia.");
     return false;
   }
 
-  const query = cleanTrackTitle(rawTitle) || rawTitle;
-  console.log(`[dl] Layer 4 (Cleaned Search): "${query}" (raw: "${rawTitle}")`);
+  const searchQuery = cleanTrackTitle(originalTitle) || originalTitle;
+  console.log(
+    `[dl] Layer 4 (Cleaned Search): "${searchQuery}" (original: "${originalTitle}")`
+  );
 
   const searchAttempts: { label: string; args: string[]; target: string }[] = [
     {
       label: "scsearch1",
-      target: `scsearch1:${query}`,
+      target: `scsearch1:${searchQuery}`,
       args: [
         "--no-playlist",
         "--playlist-items",
@@ -401,7 +403,7 @@ async function tryLayer4SoundCloudSearch(
     },
     {
       label: "ytsearch1",
-      target: `ytsearch1:${query}`,
+      target: `ytsearch1:${searchQuery}`,
       args: [
         "--force-ipv4",
         "--no-playlist",
@@ -421,7 +423,7 @@ async function tryLayer4SoundCloudSearch(
     },
     {
       label: "scsearch3",
-      target: `scsearch3:${query}`,
+      target: `scsearch3:${searchQuery}`,
       args: [
         "--max-downloads",
         "1",
@@ -439,6 +441,47 @@ async function tryLayer4SoundCloudSearch(
     },
   ];
 
+  // If cleaned query fails, retry automatically using full originalTitle
+  if (originalTitle !== searchQuery) {
+    searchAttempts.push(
+      {
+        label: "scsearch1:original",
+        target: `scsearch1:${originalTitle}`,
+        args: [
+          "--no-playlist",
+          "--playlist-items",
+          "1",
+          "--geo-bypass",
+          "--no-check-certificates",
+          "--socket-timeout",
+          "20",
+          "--retries",
+          "2",
+          "-f",
+          "bestaudio",
+        ],
+      },
+      {
+        label: "scsearch3:original",
+        target: `scsearch3:${originalTitle}`,
+        args: [
+          "--max-downloads",
+          "1",
+          "--match-filter",
+          "duration >? 20 & duration <? 900",
+          "--geo-bypass",
+          "--no-check-certificates",
+          "--socket-timeout",
+          "20",
+          "--retries",
+          "2",
+          "-f",
+          "bestaudio",
+        ],
+      }
+    );
+  }
+
   for (const attempt of searchAttempts) {
     clearDirectoryFiles(outputDir);
     try {
@@ -450,7 +493,7 @@ async function tryLayer4SoundCloudSearch(
       ]);
       if (validateDownloadedFile(outputDir)) {
         console.log(
-          `[dl] SUCCESS via Layer 4 (${attempt.label}: "${query}")`
+          `[dl] SUCCESS via Layer 4 (${attempt.label}: "${attempt.target}")`
         );
         return true;
       }
@@ -459,7 +502,7 @@ async function tryLayer4SoundCloudSearch(
       // yt-dlp exits non-zero when --max-downloads 1 stops the playlist after downloading 1 valid file
       if (validateDownloadedFile(outputDir)) {
         console.log(
-          `[dl] SUCCESS via Layer 4 (${attempt.label}: "${query}")`
+          `[dl] SUCCESS via Layer 4 (${attempt.label}: "${attempt.target}")`
         );
         return true;
       }
