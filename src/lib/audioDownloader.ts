@@ -162,7 +162,8 @@ async function execYtDlpDownload(args: string[], timeoutMs = 60000): Promise<voi
 async function tryLayer1YtDlp(
   target: string,
   outputDir: string,
-  outputTemplate: string
+  outputTemplate: string,
+  errors: string[]
 ): Promise<boolean> {
   console.log(`[dl] Layer 1 (yt-dlp multi-client): ${target}`);
   const common = [
@@ -216,8 +217,14 @@ async function tryLayer1YtDlp(
         console.log("[dl] SUCCESS via Layer 1");
         return true;
       }
-    } catch {
-      // try next client rotation
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const line =
+        msg
+          .split(/\r?\n/)
+          .find((l) => l.includes("ERROR:"))
+          ?.trim() || msg.slice(0, 140);
+      errors.push(`Layer 1 (${strat[1]}): ${line}`);
     }
   }
 
@@ -226,7 +233,8 @@ async function tryLayer1YtDlp(
 
 async function tryLayer2PipedInvidious(
   videoId: string,
-  outputDir: string
+  outputDir: string,
+  errors: string[]
 ): Promise<boolean> {
   console.log(`[dl] Layer 2 (Piped/Invidious): ${videoId}`);
 
@@ -278,12 +286,14 @@ async function tryLayer2PipedInvidious(
     }
   }
 
+  errors.push("Layer 2 (Piped/Invidious): Semua instance gagal / tidak ada stream audio.");
   return false;
 }
 
 async function tryLayer3Cobalt(
   youtubeUrl: string,
-  outputDir: string
+  outputDir: string,
+  errors: string[]
 ): Promise<boolean> {
   console.log(`[dl] Layer 3 (Cobalt): ${youtubeUrl}`);
   const envCobalt = process.env.COBALT_API_URL?.trim();
@@ -324,6 +334,7 @@ async function tryLayer3Cobalt(
     }
   }
 
+  errors.push("Layer 3 (Cobalt): Semua instance gagal / tidak mengembalikan URL.");
   return false;
 }
 
@@ -336,10 +347,19 @@ async function resolveOEmbedTitleForSearch(youtubeUrl: string): Promise<string |
   return data?.title?.trim() || null;
 }
 
-function cleanTitleForSearch(title: string): string {
-  return title
-    .replace(/\([^)]*(?:official|video|lyric|audio|mv|hd|4k)[^)]*\)/gi, "")
-    .replace(/\[[^\]]*(?:official|video|lyric|audio|mv|hd|4k)[^\]]*\]/gi, "")
+export function cleanTrackTitle(title: string): string {
+  const beforePipe = title.split("|")[0] ?? title;
+  return beforePipe
+    .replace(
+      /\([^)]*(?:official|video|lyric|lirik|audio|mv|hd|hq|4k|sub\s*indo|terjemah(?:an)?|visualizer|live|remix|cover|karaoke|instrumental)[^)]*\)/gi,
+      ""
+    )
+    .replace(
+      /\[[^\]]*(?:official|video|lyric|lirik|audio|mv|hd|hq|4k|sub\s*indo|terjemah(?:an)?|visualizer|live|remix|cover|karaoke|instrumental)[^\]]*\]/gi,
+      ""
+    )
+    .replace(/[-–—_~]+/g, " ")
+    .replace(/[^\p{L}\p{N}\s'&]/gu, " ")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -348,39 +368,109 @@ async function tryLayer4SoundCloudSearch(
   youtubeUrl: string,
   outputDir: string,
   outputTemplate: string,
+  errors: string[],
   titleHint?: string
 ): Promise<boolean> {
   const rawTitle =
     titleHint?.trim() || (await resolveOEmbedTitleForSearch(youtubeUrl));
-  if (!rawTitle) return false;
+  if (!rawTitle) {
+    errors.push("Layer 4 (Fallback): Judul lagu tidak tersedia.");
+    return false;
+  }
 
-  const query = cleanTitleForSearch(rawTitle) || rawTitle;
-  console.log(`[dl] Layer 4 (SC Search): "${query}"`);
+  const query = cleanTrackTitle(rawTitle) || rawTitle;
+  console.log(`[dl] Layer 4 (Cleaned Search): "${query}" (raw: "${rawTitle}")`);
 
-  clearDirectoryFiles(outputDir);
-  try {
-    await execYtDlpDownload([
-      "--no-playlist",
-      "--playlist-items",
-      "1",
-      "--geo-bypass",
-      "--no-check-certificates",
-      "--socket-timeout",
-      "20",
-      "--retries",
-      "2",
-      "-f",
-      "bestaudio",
-      "-o",
-      outputTemplate,
-      `scsearch1:${query}`,
-    ]);
-    if (validateDownloadedFile(outputDir)) {
-      console.log(`[dl] SUCCESS via Layer 4 (SoundCloud fallback: "${query}")`);
-      return true;
+  const searchAttempts: { label: string; args: string[]; target: string }[] = [
+    {
+      label: "scsearch1",
+      target: `scsearch1:${query}`,
+      args: [
+        "--no-playlist",
+        "--playlist-items",
+        "1",
+        "--geo-bypass",
+        "--no-check-certificates",
+        "--socket-timeout",
+        "20",
+        "--retries",
+        "2",
+        "-f",
+        "bestaudio",
+      ],
+    },
+    {
+      label: "ytsearch1",
+      target: `ytsearch1:${query}`,
+      args: [
+        "--force-ipv4",
+        "--no-playlist",
+        "--playlist-items",
+        "1",
+        "--extractor-args",
+        "youtube:player_client=tv,android_vr",
+        "--geo-bypass",
+        "--no-check-certificates",
+        "--socket-timeout",
+        "15",
+        "--retries",
+        "2",
+        "-f",
+        "bestaudio[ext=m4a]/bestaudio",
+      ],
+    },
+    {
+      label: "scsearch3",
+      target: `scsearch3:${query}`,
+      args: [
+        "--max-downloads",
+        "1",
+        "--match-filter",
+        "duration >? 20 & duration <? 900",
+        "--geo-bypass",
+        "--no-check-certificates",
+        "--socket-timeout",
+        "20",
+        "--retries",
+        "2",
+        "-f",
+        "bestaudio",
+      ],
+    },
+  ];
+
+  for (const attempt of searchAttempts) {
+    clearDirectoryFiles(outputDir);
+    try {
+      await execYtDlpDownload([
+        ...attempt.args,
+        "-o",
+        outputTemplate,
+        attempt.target,
+      ]);
+      if (validateDownloadedFile(outputDir)) {
+        console.log(
+          `[dl] SUCCESS via Layer 4 (${attempt.label}: "${query}")`
+        );
+        return true;
+      }
+      errors.push(`Layer 4 (${attempt.label}): File hasil kosong/terlalu kecil.`);
+    } catch (err) {
+      // yt-dlp exits non-zero when --max-downloads 1 stops the playlist after downloading 1 valid file
+      if (validateDownloadedFile(outputDir)) {
+        console.log(
+          `[dl] SUCCESS via Layer 4 (${attempt.label}: "${query}")`
+        );
+        return true;
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      const line =
+        msg
+          .split(/\r?\n/)
+          .find((l) => l.includes("ERROR:"))
+          ?.trim() || msg.slice(0, 140);
+      errors.push(`Layer 4 (${attempt.label}): ${line}`);
     }
-  } catch {
-    // ignore
   }
 
   return false;
@@ -391,7 +481,7 @@ async function tryLayer4SoundCloudSearch(
  * Layer 1: yt-dlp multi-client rotation (IPv4 + tv/android_vr/ios/mweb/android)
  * Layer 2: Piped / Invidious public API stream extraction
  * Layer 3: Cobalt API audio extraction
- * Layer 4: YouTube oEmbed title -> SoundCloud scsearch1 fallback
+ * Layer 4: Cleaned title -> scsearch1 -> ytsearch1 -> scsearch3 fallback
  */
 export async function downloadAudioFourLayer(
   rawTarget: string,
@@ -405,19 +495,20 @@ export async function downloadAudioFourLayer(
     ? rawTarget
     : normalizeMediaUrl(rawTarget);
   const videoId = extractYouTubeVideoId(target);
+  const errors: string[] = [];
 
   // Layer 1: yt-dlp multi-client rotation (works for YouTube & all other platforms)
-  if (await tryLayer1YtDlp(target, outputDir, outputTemplate)) {
+  if (await tryLayer1YtDlp(target, outputDir, outputTemplate, errors)) {
     return;
   }
 
   // Layers 2-4 apply to YouTube URLs
   if (videoId) {
-    if (await tryLayer2PipedInvidious(videoId, outputDir)) {
+    if (await tryLayer2PipedInvidious(videoId, outputDir, errors)) {
       return;
     }
 
-    if (await tryLayer3Cobalt(target, outputDir)) {
+    if (await tryLayer3Cobalt(target, outputDir, errors)) {
       return;
     }
 
@@ -426,6 +517,7 @@ export async function downloadAudioFourLayer(
         target,
         outputDir,
         outputTemplate,
+        errors,
         titleHint
       )
     ) {
@@ -433,6 +525,7 @@ export async function downloadAudioFourLayer(
     }
   }
 
+  console.error("[dl] Semua layer gagal:", { url: rawTarget, errors });
   throw new Error(
     "Gagal mengunduh audio dari sumber saat ini. Silakan coba Retry."
   );
