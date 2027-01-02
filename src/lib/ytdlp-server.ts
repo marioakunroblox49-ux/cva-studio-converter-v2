@@ -12,6 +12,23 @@ export interface YtDlpCommand {
   prefixArgs: string[];
 }
 
+export interface ExtractedTrackMeta {
+  url: string;
+  title: string;
+  duration: number | null;
+  platform: PlatformCode;
+  downloadTarget: string;
+}
+
+const METADATA_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
+const metadataCache = new Map<
+  string,
+  { items: ExtractedTrackMeta[]; expiresAt: number }
+>();
+
+const BROWSER_USER_AGENT =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
 function commandExistsInPath(cmd: string, checkArgs: string[]): boolean {
   try {
     execFileSync(cmd, checkArgs, {
@@ -46,14 +63,6 @@ async function downloadYtDlpBinary(destPath: string): Promise<void> {
   }
 }
 
-/**
- * Resolves yt-dlp executable path or Python module fallback in order:
- * 1. process.env.YTDLP_PATH
- * 2. Local project binary (./bin/yt-dlp.exe or ./bin/yt-dlp)
- * 3. Global `yt-dlp` in system PATH
- * 4. Python fallback (`python -m yt_dlp` or `py -m yt_dlp`)
- * Auto-downloads into ./bin/ if none are found.
- */
 export async function getYtDlpPath(): Promise<YtDlpCommand> {
   const envPath = process.env.YTDLP_PATH?.trim();
   if (envPath && fs.existsSync(envPath)) {
@@ -93,9 +102,24 @@ export async function getYtDlpPath(): Promise<YtDlpCommand> {
     return { command: "py", prefixArgs: ["-m", "yt_dlp"] };
   }
 
-  // Auto-download binary to ./bin/yt-dlp(.exe) if not installed anywhere
   await downloadYtDlpBinary(localBin);
   return { command: localBin, prefixArgs: [] };
+}
+
+export function resolveCookiesPath(): string | null {
+  const candidates = [
+    process.env.YTDLP_COOKIES_PATH?.trim(),
+    path.join(process.cwd(), "cookies.txt"),
+    "/opt/cva-studio-converter-v2/cookies.txt",
+    "/app/cookies.txt",
+  ];
+
+  for (const candidate of candidates) {
+    if (candidate && fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
 }
 
 export function getFfmpegExecutable(): string {
@@ -122,14 +146,35 @@ export function getFfmpegLocation(): string | null {
   return exe !== "ffmpeg" ? exe : null;
 }
 
+const COMMON_YTDLP_SAFETY_ARGS = [
+  "--no-check-certificates",
+  "--geo-bypass",
+  "--socket-timeout",
+  "20",
+  "--retries",
+  "3",
+  "--fragment-retries",
+  "3",
+  "--no-warnings",
+];
+
 export async function runYtDlp(
   args: string[],
   timeoutMs = 120000
 ): Promise<{ stdout: string; stderr: string }> {
   const resolved = await getYtDlpPath();
   const ffmpegLoc = getFfmpegLocation();
+  const cookiesPath = resolveCookiesPath();
+
   const ffmpegArgs = ffmpegLoc ? ["--ffmpeg-location", ffmpegLoc] : [];
-  const fullArgs = [...resolved.prefixArgs, ...ffmpegArgs, ...args];
+  const cookieArgs = cookiesPath ? ["--cookies", cookiesPath] : [];
+  const fullArgs = [
+    ...resolved.prefixArgs,
+    ...ffmpegArgs,
+    ...cookieArgs,
+    ...COMMON_YTDLP_SAFETY_ARGS,
+    ...args,
+  ];
 
   try {
     return await execFileAsync(resolved.command, fullArgs, {
@@ -138,47 +183,136 @@ export async function runYtDlp(
       windowsHide: true,
     });
   } catch (err: unknown) {
-    const errorObj = err as { stderr?: string; message?: string; code?: string };
+    const errorObj = err as { stderr?: string; message?: string };
     const detail = errorObj.stderr?.trim() || errorObj.message || "yt-dlp gagal.";
     throw new Error(detail);
   }
 }
 
-export interface ExtractedTrackMeta {
-  url: string;
-  title: string;
-  duration: number | null;
-  platform: PlatformCode;
-  downloadTarget: string;
+async function fetchOEmbedTitle(
+  oembedEndpoint: string,
+  timeoutMs = 3000
+): Promise<{ title: string; author?: string } | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(oembedEndpoint, {
+      headers: { "User-Agent": BROWSER_USER_AGENT },
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      title?: string;
+      author_name?: string;
+    };
+    const title = data.title?.trim();
+    if (!title) return null;
+    return { title, author: data.author_name?.trim() };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function isExplicitPlaylistUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase();
+    if (host.includes("youtube.com") || host.includes("youtu.be")) {
+      return parsed.pathname.includes("/playlist");
+    }
+    return parsed.pathname.toLowerCase().includes("playlist");
+  } catch {
+    return false;
+  }
+}
+
+async function tryFastOEmbedMetadata(
+  url: string,
+  platform: PlatformCode
+): Promise<ExtractedTrackMeta[] | null> {
+  if (isExplicitPlaylistUrl(url)) return null;
+
+  if (platform === "YT") {
+    const data = await fetchOEmbedTitle(
+      `https://www.youtube.com/oembed?url=${encodeURIComponent(url)}&format=json`
+    );
+    if (data) {
+      return [
+        {
+          url,
+          title: data.title,
+          duration: null,
+          platform: "YT",
+          downloadTarget: url,
+        },
+      ];
+    }
+  }
+
+  if (platform === "SP") {
+    const data = await fetchOEmbedTitle(
+      `https://open.spotify.com/oembed?url=${encodeURIComponent(url)}`
+    );
+    if (data) {
+      return [
+        {
+          url,
+          title: data.title,
+          duration: null,
+          platform: "SP",
+          downloadTarget: `ytsearch1:${data.title} audio`,
+        },
+      ];
+    }
+  }
+
+  if (platform === "SC") {
+    const data = await fetchOEmbedTitle(
+      `https://soundcloud.com/oembed?url=${encodeURIComponent(url)}&format=json`
+    );
+    if (data) {
+      return [
+        {
+          url,
+          title: data.title,
+          duration: null,
+          platform: "SC",
+          downloadTarget: url,
+        },
+      ];
+    }
+  }
+
+  if (platform === "TT") {
+    const data = await fetchOEmbedTitle(
+      `https://www.tiktok.com/oembed?url=${encodeURIComponent(url)}`
+    );
+    if (data) {
+      return [
+        {
+          url,
+          title: data.title,
+          duration: null,
+          platform: "TT",
+          downloadTarget: url,
+        },
+      ];
+    }
+  }
+
+  return null;
 }
 
 export async function resolveSpotifyMetadata(
   url: string
 ): Promise<ExtractedTrackMeta[]> {
-  try {
-    const oembedUrl = `https://open.spotify.com/oembed?url=${encodeURIComponent(url)}`;
-    const res = await fetch(oembedUrl, {
-      headers: { "User-Agent": "Mozilla/5.0" },
-    });
-    if (res.ok) {
-      const data = (await res.json()) as { title?: string };
-      const title = data.title?.trim() || "Spotify Track";
-      return [
-        {
-          url,
-          title,
-          duration: null,
-          platform: "SP",
-          downloadTarget: `ytsearch1:${title} audio`,
-        },
-      ];
-    }
-  } catch {
-    // fallback below
-  }
+  const fast = await tryFastOEmbedMetadata(url, "SP");
+  if (fast) return fast;
 
   const pageRes = await fetch(url, {
-    headers: { "User-Agent": "Mozilla/5.0" },
+    headers: { "User-Agent": BROWSER_USER_AGENT },
   });
   const html = await pageRes.text();
   const match = html.match(/<title>([^<]+)<\/title>/i);
@@ -208,44 +342,77 @@ interface YtDlpJsonEntry {
   id?: string;
 }
 
-function isExplicitPlaylistUrl(url: string): boolean {
-  try {
-    const parsed = new URL(url);
-    const host = parsed.hostname.toLowerCase();
-    if (host.includes("youtube.com") || host.includes("youtu.be")) {
-      if (parsed.pathname.includes("/playlist")) return true;
-      // Treat watch URLs with list=RD... or v= as single video unless /playlist
-      return false;
-    }
-    return parsed.pathname.toLowerCase().includes("playlist");
-  } catch {
-    return false;
+function formatFriendlyYtDlpError(rawMsg: string): string {
+  const lower = rawMsg.toLowerCase();
+  if (lower.includes("sign in to confirm") || lower.includes("not a bot")) {
+    return "YouTube meminta verifikasi bot pada IP server. Tambahkan cookies.txt di server atau coba Retry.";
   }
+  if (lower.includes("private video") || lower.includes("unavailable")) {
+    return "Video bersifat private atau tidak tersedia.";
+  }
+  if (lower.includes("copyright") || lower.includes("blocked")) {
+    return "Konten diblokir oleh kebijakan platform atau wilayah.";
+  }
+  return rawMsg.split("\n")[0].slice(0, 180) || "Gagal memproses link.";
 }
 
 export async function extractUrlMetadata(
   url: string
 ): Promise<ExtractedTrackMeta[]> {
-  const platform = detectPlatform(url);
-
-  if (platform === "SP") {
-    return resolveSpotifyMetadata(url);
+  const cached = metadataCache.get(url);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.items;
   }
 
+  const platform = detectPlatform(url);
+
+  // 1. Lightweight oEmbed first (fast, immune to bot checks)
+  const oembedItems = await tryFastOEmbedMetadata(url, platform);
+  if (oembedItems && oembedItems.length > 0) {
+    metadataCache.set(url, {
+      items: oembedItems,
+      expiresAt: Date.now() + METADATA_CACHE_TTL_MS,
+    });
+    return oembedItems;
+  }
+
+  if (platform === "SP") {
+    const spItems = await resolveSpotifyMetadata(url);
+    metadataCache.set(url, {
+      items: spItems,
+      expiresAt: Date.now() + METADATA_CACHE_TTL_MS,
+    });
+    return spItems;
+  }
+
+  // 2. Fallback to yt-dlp metadata extraction
   const playlistMode = isExplicitPlaylistUrl(url);
-  const args = playlistMode
-    ? ["--dump-json", "--flat-playlist", "--playlist-end", "15", "--no-warnings", url]
-    : ["--dump-json", "--no-playlist", "--no-warnings", url];
+  const baseArgs = playlistMode
+    ? ["--dump-json", "--flat-playlist", "--playlist-end", "15", url]
+    : ["--dump-json", "--no-playlist", "--skip-download", url];
 
   let stdout = "";
   try {
-    ({ stdout } = await runYtDlp(args, 45000));
-  } catch {
-    // Retry with android,web player client fallback
     ({ stdout } = await runYtDlp(
-      [...args, "--extractor-args", "youtube:player_client=android,web"],
-      45000
+      [...baseArgs, "--extractor-args", "youtube:player_client=tv,web"],
+      25000
     ));
+  } catch {
+    try {
+      ({ stdout } = await runYtDlp(
+        [
+          ...baseArgs,
+          "--extractor-args",
+          "youtube:player_client=android",
+          "--user-agent",
+          BROWSER_USER_AGENT,
+        ],
+        25000
+      ));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Metadata gagal.";
+      throw new Error(formatFriendlyYtDlpError(msg));
+    }
   }
 
   const lines = stdout
@@ -278,7 +445,7 @@ export async function extractUrlMetadata(
         downloadTarget: entryUrl,
       });
     } catch {
-      // skip non-JSON warning lines
+      // skip non-JSON lines
     }
   }
 
@@ -286,6 +453,10 @@ export async function extractUrlMetadata(
     throw new Error("Tidak ada metadata audio yang berhasil diekstrak dari link.");
   }
 
+  metadataCache.set(url, {
+    items,
+    expiresAt: Date.now() + METADATA_CACHE_TTL_MS,
+  });
   return items;
 }
 
@@ -293,56 +464,58 @@ export async function downloadAudioWithRetry(
   target: string,
   outputTemplate: string
 ): Promise<void> {
-  const fastArgs = [
+  const commonDownloadArgs = [
     "-f",
     "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best",
     "--concurrent-fragments",
-    "8",
+    "4",
     "--buffer-size",
     "16K",
     "--no-part",
     "--no-mtime",
-    "--no-check-certificates",
     "--no-playlist",
-    "--no-warnings",
-    "-o",
-    outputTemplate,
-    target,
   ];
 
-  const fallbackArgs = [
-    "-f",
-    "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best",
-    "--concurrent-fragments",
-    "8",
-    "--buffer-size",
-    "16K",
-    "--no-part",
-    "--no-mtime",
-    "--no-check-certificates",
-    "--no-playlist",
-    "--no-warnings",
-    "--extractor-args",
-    "youtube:player_client=android,web",
-    "-o",
-    outputTemplate,
-    target,
+  const clientStrategies: string[][] = [
+    ["--extractor-args", "youtube:player_client=tv,web"],
+    [
+      "--extractor-args",
+      "youtube:player_client=ios,android,web",
+      "--user-agent",
+      BROWSER_USER_AGENT,
+    ],
+    [
+      "--extractor-args",
+      "youtube:player_client=android",
+      "--user-agent",
+      BROWSER_USER_AGENT,
+    ],
+    [
+      "--extractor-args",
+      "youtube:player_client=web_embedded,tv_embedded",
+      "--user-agent",
+      BROWSER_USER_AGENT,
+    ],
   ];
 
   let lastError: Error | null = null;
-  const maxAttempts = 3; // initial attempt + up to 2 retries
 
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+  for (const strategy of clientStrategies) {
     try {
-      const args = attempt === 1 ? fastArgs : fallbackArgs;
-      await runYtDlp(args, 120000);
+      await runYtDlp(
+        [...commonDownloadArgs, ...strategy, "-o", outputTemplate, target],
+        120000
+      );
       return;
     } catch (err) {
-      lastError = err instanceof Error ? err : new Error("Download audio gagal.");
+      lastError =
+        err instanceof Error ? err : new Error("Download audio gagal.");
     }
   }
 
-  throw lastError ?? new Error("Download audio gagal setelah beberapa percobaan.");
+  throw new Error(
+    formatFriendlyYtDlpError(lastError?.message || "Download audio gagal.")
+  );
 }
 
 export async function convertAudioNative(params: {

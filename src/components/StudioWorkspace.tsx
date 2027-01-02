@@ -1263,15 +1263,9 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
       const playback = formatPlaybackSpeed(config.speed);
 
       try {
-        // First expand any playlists / fetch real titles immediately
-        const expandedQueue: {
-          item: MultiLinkItem;
-          downloadTarget: string;
-          hasMetadata: boolean;
-        }[] = [];
-
-        for (const url of urls) {
-          const baseId = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        // Insert all placeholders at once
+        const initialPlaceholders = urls.map((url, idx) => {
+          const baseId = `${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 7)}`;
           const platform = detectPlatform(url);
           const placeholder: MultiLinkItem = {
             id: baseId,
@@ -1290,98 +1284,113 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
             outputUrl: null,
             outputFileName: null,
           };
+          return placeholder;
+        });
 
-          setMultiLinkItems((prev) => [...prev, placeholder]);
+        setMultiLinkItems((prev) => [...prev, ...initialPlaceholders]);
 
-          try {
-            const metaRes = await fetchWithTimeout(
-              "/api/extract/metadata",
-              {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ url }),
-              },
-              45000
-            );
-            const metaData = await parseJsonResponseSafe<{
-              items?: {
-                url: string;
-                title: string;
-                duration: number | null;
-                platform: MultiLinkItem["platform"];
-                downloadTarget: string;
-              }[];
-              error?: string;
-            }>(metaRes);
+        // Fetch real titles in parallel (oEmbed fast path) with strict error isolation
+        const expandedQueue: {
+          item: MultiLinkItem;
+          downloadTarget: string;
+          hasMetadata: boolean;
+        }[] = [];
 
-            if (!metaRes.ok || !metaData.items || metaData.items.length === 0) {
-              throw new Error(metaData.error || "Gagal mengambil metadata.");
-            }
+        await Promise.allSettled(
+          initialPlaceholders.map(async (placeholder) => {
+            try {
+              const metaRes = await fetchWithTimeout(
+                "/api/extract/metadata",
+                {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ url: placeholder.url }),
+                },
+                20000
+              );
+              const metaData = await parseJsonResponseSafe<{
+                items?: {
+                  url: string;
+                  title: string;
+                  duration: number | null;
+                  platform: MultiLinkItem["platform"];
+                  downloadTarget: string;
+                }[];
+                error?: string;
+              }>(metaRes);
 
-            const first = metaData.items[0];
-            const firstItem: MultiLinkItem = {
-              ...placeholder,
-              url: first.url,
-              platform: first.platform,
-              title: first.title,
-              duration: first.duration,
-              status: "pending",
-              progress: 15,
-            };
-            updateMultiLinkItem(baseId, firstItem);
-            expandedQueue.push({
-              item: firstItem,
-              downloadTarget: first.downloadTarget,
-              hasMetadata: true,
-            });
+              if (
+                !metaRes.ok ||
+                !metaData.items ||
+                metaData.items.length === 0
+              ) {
+                throw new Error(metaData.error || "Gagal mengambil metadata.");
+              }
 
-            // If playlist returned additional tracks
-            if (metaData.items.length > 1) {
-              const extraItems: MultiLinkItem[] = metaData.items
-                .slice(1)
-                .map((entry, idx) => {
-                  const extra: MultiLinkItem = {
-                    id: `${baseId}_pl_${idx}`,
-                    url: entry.url,
-                    platform: entry.platform,
-                    title: entry.title,
-                    duration: entry.duration,
-                    status: "pending",
-                    progress: 15,
-                    error: null,
-                    appliedSpeed: config.speed,
-                    appliedPlaybackSpeed: playback,
-                    appliedFormat: config.format,
-                    appliedBitrate: config.bitrate,
-                    assetId: null,
-                    outputUrl: null,
-                    outputFileName: null,
-                  };
-                  expandedQueue.push({
-                    item: extra,
-                    downloadTarget: entry.downloadTarget,
-                    hasMetadata: true,
+              const first = metaData.items[0];
+              const firstItem: MultiLinkItem = {
+                ...placeholder,
+                url: first.url,
+                platform: first.platform,
+                title: first.title,
+                duration: first.duration,
+                status: "pending",
+                progress: 15,
+              };
+              updateMultiLinkItem(placeholder.id, firstItem);
+              expandedQueue.push({
+                item: firstItem,
+                downloadTarget: first.downloadTarget,
+                hasMetadata: true,
+              });
+
+              if (metaData.items.length > 1) {
+                const extraItems: MultiLinkItem[] = metaData.items
+                  .slice(1)
+                  .map((entry, idx) => {
+                    const extra: MultiLinkItem = {
+                      id: `${placeholder.id}_pl_${idx}`,
+                      url: entry.url,
+                      platform: entry.platform,
+                      title: entry.title,
+                      duration: entry.duration,
+                      status: "pending",
+                      progress: 15,
+                      error: null,
+                      appliedSpeed: config.speed,
+                      appliedPlaybackSpeed: playback,
+                      appliedFormat: config.format,
+                      appliedBitrate: config.bitrate,
+                      assetId: null,
+                      outputUrl: null,
+                      outputFileName: null,
+                    };
+                    expandedQueue.push({
+                      item: extra,
+                      downloadTarget: entry.downloadTarget,
+                      hasMetadata: true,
+                    });
+                    return extra;
                   });
-                  return extra;
-                });
-              setMultiLinkItems((prev) => [...prev, ...extraItems]);
+                setMultiLinkItems((prev) => [...prev, ...extraItems]);
+              }
+            } catch (err) {
+              const message =
+                err instanceof Error ? err.message : "Gagal mengambil judul.";
+              updateMultiLinkItem(placeholder.id, {
+                status: "error",
+                progress: 0,
+                error: message,
+              });
             }
-          } catch (err) {
-            const message =
-              err instanceof Error ? err.message : "Gagal mengambil judul.";
-            updateMultiLinkItem(baseId, {
-              status: "error",
-              progress: 0,
-              error: message,
-            });
-          }
-        }
+          })
+        );
 
-        // Parallel Worker Pool (3-4+ concurrent tracks: download + native FFmpeg + Roblox upload + fast polling)
+        // Parallel Worker Pool with error isolation
         let cursor = 0;
         const workerCount = Math.min(
           Math.max(1, settings.concurrency),
-          expandedQueue.length
+          Math.max(1, expandedQueue.length)
         );
 
         const workers = Array.from({ length: workerCount }, async () => {
@@ -1395,11 +1404,13 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
               latest,
               entry.downloadTarget,
               entry.hasMetadata
-            );
+            ).catch(() => {
+              // Error already recorded on the individual item
+            });
           }
         });
 
-        await Promise.all(workers);
+        await Promise.allSettled(workers);
       } finally {
         setMultiLinkElapsed((performance.now() - startedAt) / 1000);
         setIsMultiLinkRunning(false);
