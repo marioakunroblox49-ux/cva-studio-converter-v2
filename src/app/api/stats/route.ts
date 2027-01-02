@@ -22,9 +22,22 @@ function extractLocation(req: NextRequest): string {
   return "Unknown";
 }
 
-export async function GET() {
-  const stats = getPublicStats();
-  return NextResponse.json(stats);
+export async function GET(req: NextRequest) {
+  const shouldTrack = req.nextUrl.searchParams.get("track") === "1";
+  const stats = shouldTrack
+    ? recordStatsPing({
+        sessionId: `visit_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        isNewVisit: true,
+        ip: extractClientIp(req),
+        location: extractLocation(req),
+      })
+    : getPublicStats();
+
+  return NextResponse.json(stats, {
+    headers: {
+      "Cache-Control": "no-store, max-age=0",
+    },
+  });
 }
 
 export async function POST(req: NextRequest) {
@@ -47,15 +60,26 @@ export async function POST(req: NextRequest) {
       username: body?.username?.trim() || undefined,
     });
 
-    return NextResponse.json(stats);
+    return NextResponse.json(stats, {
+      headers: {
+        "Cache-Control": "no-store, max-age=0",
+      },
+    });
   } catch (err) {
     return NextResponse.json(
       {
         activeUsers: 1,
+        totalUsers: 0,
+        totalAudios: 0,
         totalVisits: 1,
         error: err instanceof Error ? err.message : "Stats error",
       },
-      { status: 500 }
+      {
+        status: 500,
+        headers: {
+          "Cache-Control": "no-store, max-age=0",
+        },
+      }
     );
   }
 }

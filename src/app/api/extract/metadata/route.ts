@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { extractUrlMetadata } from "@/lib/ytdlp-server";
+import { UrlSecurityError, validateExternalMediaUrl } from "@/lib/urlSecurity";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -17,9 +18,13 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const items = await extractUrlMetadata(url);
+    const safeUrl = validateExternalMediaUrl(url);
+    const items = await extractUrlMetadata(safeUrl);
     return NextResponse.json({ items });
   } catch (err) {
+    if (err instanceof UrlSecurityError) {
+      return NextResponse.json({ error: err.message }, { status: err.status });
+    }
     const message =
       err instanceof Error ? err.message : "Gagal mengambil metadata link.";
     return NextResponse.json({ error: message }, { status: 500 });

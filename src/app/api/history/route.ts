@@ -3,6 +3,7 @@ import { getSessionUserId } from "@/lib/server-crypto";
 import {
   addHistoryItem,
   deleteHistoryItem,
+  getUserById,
   getUserHistory,
   patchHistoryModeration,
 } from "@/lib/server-db";
@@ -11,12 +12,19 @@ import type { ModerationStatus, UploadHistoryItem } from "@/types/audio";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+function requireSessionUserId(req: NextRequest): string | null {
+  const uid = getSessionUserId(req);
+  if (!uid || !getUserById(uid)) return null;
+  return uid;
+}
+
 export async function GET(req: NextRequest) {
-  const sessionUserId = getSessionUserId(req);
-  const queryUserId = req.nextUrl.searchParams.get("userId")?.trim();
-  const userId = sessionUserId || queryUserId;
+  const userId = requireSessionUserId(req);
   if (!userId) {
-    return NextResponse.json({ items: [] });
+    return NextResponse.json(
+      { error: "401 Unauthorized: Sesi login tidak valid atau belum masuk." },
+      { status: 401 }
+    );
   }
 
   const items = getUserHistory(userId);
@@ -25,8 +33,15 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
+    const userId = requireSessionUserId(req);
+    if (!userId) {
+      return NextResponse.json(
+        { error: "401 Unauthorized: Sesi login tidak valid atau belum masuk." },
+        { status: 401 }
+      );
+    }
+
     const body = (await req.json()) as {
-      userId?: string;
       item?: UploadHistoryItem;
       title?: string;
       assetId?: string;
@@ -34,14 +49,6 @@ export async function POST(req: NextRequest) {
       status?: string;
       createdAt?: string;
     };
-
-    const userId = getSessionUserId(req) || body?.userId?.trim();
-    if (!userId) {
-      return NextResponse.json(
-        { error: "userId wajib diisi." },
-        { status: 400 }
-      );
-    }
 
     const item: UploadHistoryItem = body.item ?? {
       id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
@@ -72,18 +79,24 @@ export async function POST(req: NextRequest) {
 
 export async function PATCH(req: NextRequest) {
   try {
+    const userId = requireSessionUserId(req);
+    if (!userId) {
+      return NextResponse.json(
+        { error: "401 Unauthorized: Sesi login tidak valid atau belum masuk." },
+        { status: 401 }
+      );
+    }
+
     const body = (await req.json()) as {
-      userId?: string;
       updates?: Record<
         string,
         { status: ModerationStatus; reason: string | null }
       >;
     };
 
-    const userId = getSessionUserId(req) || body?.userId?.trim();
-    if (!userId || !body.updates) {
+    if (!body.updates) {
       return NextResponse.json(
-        { error: "userId dan updates wajib diisi." },
+        { error: "updates wajib diisi." },
         { status: 400 }
       );
     }
@@ -102,13 +115,18 @@ export async function PATCH(req: NextRequest) {
 }
 
 export async function DELETE(req: NextRequest) {
-  const userId =
-    getSessionUserId(req) || req.nextUrl.searchParams.get("userId")?.trim();
-  const id = req.nextUrl.searchParams.get("id")?.trim();
-
-  if (!userId || !id) {
+  const userId = requireSessionUserId(req);
+  if (!userId) {
     return NextResponse.json(
-      { error: "userId dan id wajib diisi." },
+      { error: "401 Unauthorized: Sesi login tidak valid atau belum masuk." },
+      { status: 401 }
+    );
+  }
+
+  const id = req.nextUrl.searchParams.get("id")?.trim();
+  if (!id) {
+    return NextResponse.json(
+      { error: "id wajib diisi." },
       { status: 400 }
     );
   }

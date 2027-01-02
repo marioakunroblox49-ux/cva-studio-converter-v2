@@ -6,6 +6,7 @@ import {
   getYtDlpPath,
   resolveCookiesPath,
 } from "./ytdlp-server";
+import { isSafePublicHttpUrl, validateExternalMediaUrl } from "./urlSecurity";
 import type { PlatformCode } from "@/types/audio";
 
 const execFileAsync = promisify(execFile);
@@ -90,6 +91,7 @@ async function fetchTextWithTimeout(
       signal: controller.signal,
     });
     if (!res.ok) return null;
+    if (res.url && !isSafePublicHttpUrl(res.url)) return null;
     return await res.text();
   } catch {
     return null;
@@ -420,7 +422,7 @@ function buildHumanReadableSlugFallback(
  * - Never returns a raw http(s):// URL
  */
 export async function resolveTrackTitle(rawUrl: string): Promise<string> {
-  const url = normalizeMediaUrl(rawUrl);
+  const url = validateExternalMediaUrl(normalizeMediaUrl(rawUrl));
   const cached = titleCache.get(url);
   if (cached && cached.expiresAt > Date.now() && !isRawUrlOrEmpty(cached.title)) {
     return cached.title;

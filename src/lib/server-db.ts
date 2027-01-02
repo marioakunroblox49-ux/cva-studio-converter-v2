@@ -719,14 +719,12 @@ export function getDecryptedUserRobloxCredentials(
 
 export function resolveRequestUserId(
   req: NextRequest,
-  fallbackUserId?: string | null
+  _ignoredFallback?: string | null
 ): string | null {
+  // Strict Anti-IDOR: ONLY trust the server-verified HttpOnly session cookie
   const fromCookie = getSessionUserId(req);
-  if (fromCookie) return fromCookie;
-  const candidate =
-    fallbackUserId?.trim() || req.headers.get("x-cva-user-id")?.trim();
-  if (candidate && getUserById(candidate)) {
-    return candidate;
+  if (fromCookie && getUserById(fromCookie)) {
+    return fromCookie;
   }
   return null;
 }
@@ -796,13 +794,28 @@ function pruneActiveSessions(
   return next;
 }
 
+function computeTotalAudios(history: Record<string, UploadHistoryItem[]>): number {
+  let total = 0;
+  for (const list of Object.values(history)) {
+    if (Array.isArray(list)) {
+      total += list.length;
+    }
+  }
+  return total;
+}
+
 export function recordStatsPing(params: {
   sessionId: string;
   isNewVisit: boolean;
   ip: string;
   location: string;
   username?: string;
-}): { activeUsers: number; totalVisits: number } {
+}): {
+  activeUsers: number;
+  totalUsers: number;
+  totalAudios: number;
+  totalVisits: number;
+} {
   const db = ensureDb();
   const now = Date.now();
   const pruned = pruneActiveSessions(db.stats.activeSessions, now);
@@ -831,12 +844,16 @@ export function recordStatsPing(params: {
   writeDb(db);
   return {
     activeUsers: Object.keys(pruned).length,
+    totalUsers: Object.keys(db.users).length,
+    totalAudios: computeTotalAudios(db.history),
     totalVisits: db.stats.totalVisits,
   };
 }
 
 export function getPublicStats(): {
   activeUsers: number;
+  totalUsers: number;
+  totalAudios: number;
   totalVisits: number;
 } {
   const db = ensureDb();
@@ -848,6 +865,8 @@ export function getPublicStats(): {
   }
   return {
     activeUsers: Object.keys(pruned).length,
+    totalUsers: Object.keys(db.users).length,
+    totalAudios: computeTotalAudios(db.history),
     totalVisits: db.stats.totalVisits,
   };
 }

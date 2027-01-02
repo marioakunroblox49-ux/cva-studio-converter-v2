@@ -38,6 +38,7 @@ import { AuthModal } from "./AuthModal";
 import { ExportLuauPanel } from "./ExportLuauPanel";
 import { ApiSettingsPanel } from "./ApiSettingsPanel";
 import { GuidePanel } from "./GuidePanel";
+import { LandingPage } from "./LandingPage";
 
 const SETTINGS_STORAGE_KEY = "cva_studio_roblox_settings_v2";
 const API_PROFILES_KEY = "cva_roblox_api_profiles";
@@ -122,7 +123,9 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
 
   const [uploadHistory, setUploadHistory] = useState<UploadHistoryItem[]>([]);
   const [isCheckingModeration, setIsCheckingModeration] = useState(false);
-  const [hasJoinedDiscord, setHasJoinedDiscord] = useState<boolean>(true);
+  const [hasJoinedDiscord, setHasJoinedDiscord] = useState<boolean>(false);
+  const [authChecked, setAuthChecked] = useState<boolean>(false);
+  const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
   const [discordUser, setDiscordUser] = useState<CvaDiscordProfile | null>(null);
   const [isEditingProfile, setIsEditingProfile] = useState(false);
   const [historyExportOverride, setHistoryExportOverride] = useState<
@@ -329,45 +332,32 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
     [applyServerSettingsPayload]
   );
 
-  // Restore authenticated session (HttpOnly cookie or cached userId) and load settings + history from Server DB
+  // Restore authenticated session strictly from HttpOnly cookie and load settings + history from Server DB
   useEffect(() => {
-    let cachedUser: CvaDiscordProfile | null = null;
     try {
-      const joined = localStorage.getItem(DISCORD_JOINED_KEY) === "true";
-      const rawUser = localStorage.getItem(DISCORD_USER_KEY);
-      if (joined && rawUser) {
-        cachedUser = JSON.parse(rawUser) as CvaDiscordProfile;
-        setDiscordUser(cachedUser);
-        setHasJoinedDiscord(true);
-      }
+      localStorage.removeItem(DISCORD_JOINED_KEY);
+      localStorage.removeItem(DISCORD_USER_KEY);
     } catch {
       // ignore
     }
 
-    const qs = cachedUser?.userId
-      ? `?userId=${encodeURIComponent(cachedUser.userId)}`
-      : "";
-    fetch(`/api/users/me${qs}`)
+    fetch("/api/users/me")
       .then((res) => res.json())
       .then((data: { ok?: boolean; user?: CvaDiscordProfile | null }) => {
         if (data.ok && data.user) {
           setDiscordUser(data.user);
           setHasJoinedDiscord(true);
-          try {
-            localStorage.setItem(DISCORD_JOINED_KEY, "true");
-            localStorage.setItem(DISCORD_USER_KEY, JSON.stringify(data.user));
-          } catch {
-            // ignore
-          }
           void syncAccountDataFromServer(data.user.userId);
-        } else if (!cachedUser) {
+        } else {
+          setDiscordUser(null);
           setHasJoinedDiscord(false);
         }
       })
       .catch(() => {
-        if (cachedUser?.userId) {
-          void syncAccountDataFromServer(cachedUser.userId);
-        }
+        setHasJoinedDiscord(false);
+      })
+      .finally(() => {
+        setAuthChecked(true);
       });
   }, [syncAccountDataFromServer]);
 
@@ -677,14 +667,9 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
 
   const handleSaveDiscordProfile = useCallback(
     (profile: CvaDiscordProfile) => {
-      try {
-        localStorage.setItem(DISCORD_JOINED_KEY, "true");
-        localStorage.setItem(DISCORD_USER_KEY, JSON.stringify(profile));
-      } catch {
-        // ignore storage errors
-      }
       setDiscordUser(profile);
       setHasJoinedDiscord(true);
+      setAuthModalOpen(false);
       setIsEditingProfile(false);
       setTestResult(null);
 
@@ -708,9 +693,10 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
       // ignore
     }
 
-    // Clear only transient browser UI memory
+    // Clear only transient browser UI memory and return to Landing Page
     setDiscordUser(null);
     setHasJoinedDiscord(false);
+    setAuthModalOpen(false);
     setIsEditingProfile(false);
     setApiProfiles([]);
     setActiveProfileId(null);
@@ -1783,13 +1769,37 @@ export function StudioWorkspace({ locale }: StudioWorkspaceProps) {
     multiLinkItems.filter((m) => m.status === "done" && Boolean(m.assetId))
       .length;
 
+  if (!authChecked) {
+    return <div className="min-h-screen bg-[#070709]" />;
+  }
+
+  if (!hasJoinedDiscord) {
+    return (
+      <>
+        {authModalOpen && (
+          <AuthModal
+            dict={dict}
+            initialProfile={null}
+            isEditing={false}
+            onCancelEdit={() => setAuthModalOpen(false)}
+            onEnter={handleSaveDiscordProfile}
+          />
+        )}
+        <LandingPage
+          locale={locale}
+          onOpenAuth={() => setAuthModalOpen(true)}
+        />
+      </>
+    );
+  }
+
   return (
     <div className="min-h-screen pb-16">
-      {(!hasJoinedDiscord || isEditingProfile) && (
+      {isEditingProfile && (
         <AuthModal
           dict={dict}
           initialProfile={discordUser}
-          isEditing={isEditingProfile}
+          isEditing={true}
           onCancelEdit={() => setIsEditingProfile(false)}
           onEnter={handleSaveDiscordProfile}
         />

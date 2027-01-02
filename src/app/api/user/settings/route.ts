@@ -15,20 +15,10 @@ import type { OwnerType } from "@/types/audio";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-function resolveAuthenticatedUserId(
-  req: NextRequest,
-  fallbackUserId?: string
-): string | null {
+function resolveAuthenticatedUserId(req: NextRequest): string | null {
   const fromCookie = getSessionUserId(req);
-  if (fromCookie) return fromCookie;
-
-  // Allow explicit userId header/param only if that user exists in DB (seamless session sync)
-  const candidate =
-    fallbackUserId?.trim() ||
-    req.headers.get("x-cva-user-id")?.trim() ||
-    req.nextUrl.searchParams.get("userId")?.trim();
-  if (candidate && getUserById(candidate)) {
-    return candidate;
+  if (fromCookie && getUserById(fromCookie)) {
+    return fromCookie;
   }
   return null;
 }
@@ -37,7 +27,7 @@ export async function GET(req: NextRequest) {
   const userId = resolveAuthenticatedUserId(req);
   if (!userId) {
     return NextResponse.json(
-      { error: "Sesi login tidak ditemukan. Silakan masuk terlebih dahulu." },
+      { error: "401 Unauthorized: Sesi login tidak valid atau belum masuk." },
       { status: 401 }
     );
   }
@@ -85,10 +75,10 @@ interface SettingsMutationBody {
 async function handleSettingsMutation(req: NextRequest) {
   try {
     const body = (await req.json()) as SettingsMutationBody;
-    const userId = resolveAuthenticatedUserId(req, body.userId);
+    const userId = resolveAuthenticatedUserId(req);
     if (!userId) {
       return NextResponse.json(
-        { error: "Sesi login tidak ditemukan. Silakan masuk terlebih dahulu." },
+        { error: "401 Unauthorized: Sesi login tidak valid atau belum masuk." },
         { status: 401 }
       );
     }

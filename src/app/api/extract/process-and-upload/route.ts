@@ -16,6 +16,7 @@ import {
   resolveRequestUserId,
 } from "@/lib/server-db";
 import { isRawUrlOrEmpty, resolveTrackTitle } from "@/lib/titleResolver";
+import { UrlSecurityError, validateExternalMediaUrl } from "@/lib/urlSecurity";
 import type {
   OutputBitrate,
   OutputFormat,
@@ -119,12 +120,13 @@ export async function POST(req: NextRequest) {
 
       try {
         const body = (await req.json()) as ProcessAndUploadBody;
-        const url = body?.url?.trim();
-        if (!url) {
+        const rawUrl = body?.url?.trim();
+        if (!rawUrl) {
           send({ status: "error", error: "URL wajib diisi." });
           controller.close();
           return;
         }
+        const url = validateExternalMediaUrl(rawUrl);
 
         const speed = Number(body.speed) || 2.3;
         const format: OutputFormat = body.format === "MP3" ? "MP3" : "OGG";
@@ -232,7 +234,8 @@ export async function POST(req: NextRequest) {
         }
 
         // 4. Direct Server-Side Upload to Roblox Open Cloud
-        const sessionUserId = resolveRequestUserId(req, body.userId);
+        // Strict Anti-IDOR: only use verified HttpOnly session cookie userId
+        const sessionUserId = resolveRequestUserId(req);
         const storedCreds = sessionUserId
           ? getDecryptedUserRobloxCredentials(sessionUserId, body.profileId)
           : null;
@@ -499,11 +502,16 @@ export async function POST(req: NextRequest) {
 
         throw new Error("Timeout 30s menunggu Asset ID dari Roblox.");
       } catch (err) {
+        const errorMsg =
+          err instanceof UrlSecurityError
+            ? err.message
+            : err instanceof Error
+              ? err.message
+              : "Pipeline gagal diproses.";
         send({
           status: "error",
           progress: 0,
-          error:
-            err instanceof Error ? err.message : "Pipeline gagal diproses.",
+          error: errorMsg,
         });
       } finally {
         try {

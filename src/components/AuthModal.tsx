@@ -164,7 +164,7 @@ export function AuthModal({
           isExiting ? "animate-glass-out" : "animate-glass-in"
         }`}
       >
-        {isEditing && onCancelEdit && (
+        {onCancelEdit && (
           <button
             type="button"
             onClick={onCancelEdit}

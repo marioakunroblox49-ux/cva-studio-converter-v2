@@ -10,6 +10,10 @@ import {
   resolveCookiesPath,
 } from "./ytdlp-server";
 import { normalizeMediaUrl } from "./platform-utils";
+import {
+  isSafePublicHttpUrl,
+  validateExternalMediaUrl,
+} from "./urlSecurity";
 
 const execFileAsync = promisify(execFile);
 
@@ -204,6 +208,9 @@ async function downloadStreamToFile(
       signal: controller.signal,
     });
     if (!res.ok) return false;
+    if (res.url && !isSafePublicHttpUrl(res.url)) {
+      return false;
+    }
     const arrayBuffer = await res.arrayBuffer();
     if (arrayBuffer.byteLength <= MIN_VALID_AUDIO_BYTES) {
       return false;
@@ -607,9 +614,12 @@ export async function downloadAudioFourLayer(
   const outputDir = path.dirname(outputTemplate);
   fs.mkdirSync(outputDir, { recursive: true });
 
-  const target = rawTarget.startsWith("ytsearch")
+  const normalized = rawTarget.startsWith("ytsearch")
     ? rawTarget
     : normalizeMediaUrl(rawTarget);
+  const target = normalized.startsWith("ytsearch")
+    ? normalized
+    : validateExternalMediaUrl(normalized);
 
   if (tryRestoreFromShortCache(target, outputDir)) {
     const elapsed = ((performance.now() - startedAt) / 1000).toFixed(1);

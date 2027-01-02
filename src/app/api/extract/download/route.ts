@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { NextRequest, NextResponse } from "next/server";
 import { downloadAudioWithRetry } from "@/lib/ytdlp-server";
+import { UrlSecurityError, validateExternalMediaUrl } from "@/lib/urlSecurity";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -17,14 +18,22 @@ export async function POST(req: NextRequest) {
       url?: string;
       downloadTarget?: string;
     };
-    const target = (body?.downloadTarget || body?.url || "").trim();
+    const rawUrl = (body?.url || "").trim();
+    const rawTarget = (body?.downloadTarget || rawUrl).trim();
 
-    if (!target) {
+    if (!rawTarget) {
       return NextResponse.json(
         { error: "Target URL wajib diisi." },
         { status: 400 }
       );
     }
+
+    if (rawUrl) {
+      validateExternalMediaUrl(rawUrl);
+    }
+    const target = rawTarget.startsWith("ytsearch")
+      ? rawTarget
+      : validateExternalMediaUrl(rawTarget);
 
     fs.mkdirSync(tempDir, { recursive: true });
     const outputTemplate = path.join(tempDir, "audio.%(ext)s");
@@ -61,6 +70,9 @@ export async function POST(req: NextRequest) {
       },
     });
   } catch (err) {
+    if (err instanceof UrlSecurityError) {
+      return NextResponse.json({ error: err.message }, { status: err.status });
+    }
     const message =
       err instanceof Error ? err.message : "Gagal mengunduh audio dari link.";
     return NextResponse.json({ error: message }, { status: 500 });
